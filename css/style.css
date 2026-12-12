@@ -1284,3 +1284,19 @@ body.pdf-viewer-open {
 .ac-title { font-size: 15px; font-weight: 600; }
 .ac-sub { font-size: 13px; color: var(--mwt-muted, #6b7280); margin-top: 2px; }
 .ac-heading { padding: 6px 12px 3px; font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: #6b7280; background: #f7f8fa; }
+.ac-dropdown.ac-fixed { position: fixed; right: auto; z-index: 60; }
+.extra-emails { margin-top: 8px; }
+.extra-email-row { display: flex; gap: 8px; align-items: center; margin-bottom: 6px; }
+.extra-email-row input { flex: 1; min-width: 0; }
+.extra-email-add, .extra-email-remove {
+  min-height: var(--tap);
+  padding: 6px 12px;
+  border: 1px solid var(--mwt-border);
+  border-radius: var(--radius);
+  background: #fff;
+  color: var(--mwt-navy);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.extra-email-remove { color: #a12a2a; }
