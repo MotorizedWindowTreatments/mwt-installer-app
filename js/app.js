@@ -985,6 +985,9 @@ async function duplicateJob(id) {
   // submissionId above, so any pending-resend state from the original
   // has no meaning here.
   copy.pendingResubmissionId = null;
+  // Additional email recipients belong to the original job only - a
+  // duplicate starts with none.
+  copy.additionalEmails = [];
   copy.manualName = (orig.manualName || computeDisplayName(orig)) + " (copy)";
 
   // Every photo/attachment gets its OWN new id, and the _assetHydrated
@@ -1098,6 +1101,7 @@ function renderJobForm(job, schema, opts) {
         attachDesignerEmailAutocomplete(block, block.querySelector("input"), f.id, job,
           isProfileAc ? { group: profileGroup, inputs: profileInputs } : null, isEmailAc);
       }
+      if (isEmailAc) attachAdditionalEmails(block, job);
     });
     body.appendChild(grid);
   });
@@ -1143,7 +1147,11 @@ function renderJobForm(job, schema, opts) {
     body.appendChild(el("div", { class: "section-title" }, schema.motorizationControlDevices.title));
     const grid = el("div", { class: "field-grid" });
     schema.motorizationControlDevices.fields.forEach((f) => {
-      grid.appendChild(fieldBlock(f, job.motorization[f.id] || "", (v) => { job.motorization[f.id] = v; scheduleAutosave(); }));
+      // These fields used to be number-only inputs, which blocked letters
+      // (e.g. "RTS 5 CH"). Render any "number" field in this section as a
+      // plain text input; the stored value is the same string as before.
+      const motorField = f.type === "number" ? Object.assign({}, f, { type: "text" }) : f;
+      grid.appendChild(fieldBlock(motorField, job.motorization[f.id] || "", (v) => { job.motorization[f.id] = v; scheduleAutosave(); }));
     });
     body.appendChild(grid);
   }
@@ -1418,6 +1426,196 @@ function contactProfileDisplay(group, p) {
   return { title, sub };
 }
 
+// ---------------------------------------------------------------
+// Remembered Product Names (local to this browser only)
+// ---------------------------------------------------------------
+// Remembers ONLY the Product Name text from regular jobs that were
+// successfully submitted, and suggests it back on the Product Name cells
+// of the line-item table. Own dedicated localStorage key (a plain list
+// of strings, most recent first) - never mixed with the Designer Email
+// or saved-contact data. Suggestions never change what is typed and
+// selecting one fills only that one cell. Every storage access is
+// wrapped, so a failure just means "no suggestions".
+const MWT_PRODUCT_NAME_HISTORY_KEY = "mwt_product_name_history_v1";
+const PRODUCT_NAME_SUGGEST_RECENT = 10;
+const PRODUCT_NAME_SUGGEST_SEARCH = 30;
+
+function productNameHistoryRead() {
+  const out = [];
+  try {
+    const d = JSON.parse(window.localStorage.getItem(MWT_PRODUCT_NAME_HISTORY_KEY) || "[]");
+    if (Array.isArray(d)) d.forEach((n) => { if (typeof n === "string" && n.trim()) out.push(n.trim()); });
+  } catch (e) { return []; }
+  return out;
+}
+
+// Called ONLY from the confirmed-success branch of doSubmit(). Never throws.
+function saveProductNamesFromJob(job) {
+  try {
+    const names = [];
+    (job.lineItems || []).forEach((row) => {
+      const n = String((row && row.productName) || "").trim();
+      if (n) names.push(n);
+    });
+    if (!names.length) return;
+    let list = productNameHistoryRead();
+    // walk backwards so the job's first line ends up most recent
+    for (let i = names.length - 1; i >= 0; i--) {
+      const lower = names[i].toLowerCase();
+      list = list.filter((x) => x.toLowerCase() !== lower);
+      list.unshift(names[i]);
+    }
+    window.localStorage.setItem(MWT_PRODUCT_NAME_HISTORY_KEY, JSON.stringify(list));
+  } catch (err) { /* storage unavailable/full - history simply isn't kept */ }
+}
+
+let _productNameAcActive = null; // the one open dropdown, if any
+
+function attachProductNameAutocomplete(input, row, colId) {
+  input.setAttribute("autocomplete", "off");
+  let dd = null, hist = null, pointerDown = false, blurTimer = null, upTimer = null;
+
+  function close() {
+    clearTimeout(blurTimer);
+    clearTimeout(upTimer);
+    pointerDown = false;
+    document.removeEventListener("pointerdown", onDocPointerDown, true);
+    window.removeEventListener("scroll", onScroll, true);
+    if (dd) { dd.remove(); dd = null; }
+    if (_productNameAcActive && _productNameAcActive.owner === input) _productNameAcActive = null;
+  }
+  function onDocPointerDown(e) {
+    if (!dd || dd.contains(e.target) || e.target === input) return;
+    close();
+  }
+  // The list is position:fixed (the line-item table scrolls and would
+  // clip it), so it must not drift away from its cell while scrolling.
+  function onScroll(e) {
+    if (dd && e.target && dd.contains(e.target)) return; // scrolling the list itself
+    close();
+  }
+  function place() {
+    if (!dd) return;
+    const r = input.getBoundingClientRect();
+    dd.style.left = Math.max(4, r.left) + "px";
+    dd.style.top = (r.bottom + 2) + "px";
+    dd.style.width = Math.max(r.width, 240) + "px";
+  }
+  function pick(name) {
+    input.value = name;
+    row[colId] = name; // ONLY this cell
+    scheduleAutosave();
+    close();
+    try { input.blur(); } catch (e) { /* ignore */ }
+  }
+  function refresh() {
+    if (!dd) return;
+    const q = input.value.trim().toLowerCase();
+    const search = q.length >= 2;
+    const list = (search ? hist.filter((n) => n.toLowerCase().indexOf(q) >= 0) : hist)
+      .slice(0, search ? PRODUCT_NAME_SUGGEST_SEARCH : PRODUCT_NAME_SUGGEST_RECENT);
+    dd.innerHTML = "";
+    dd.style.display = list.length ? "" : "none";
+    list.forEach((n) => {
+      const item = el("div", { class: "ac-item", role: "option" }, el("div", { class: "ac-title" }, n));
+      item.addEventListener("click", (ev) => { ev.preventDefault(); pick(n); });
+      dd.appendChild(item);
+    });
+  }
+  function open() {
+    clearTimeout(blurTimer); // a pending close from an earlier blur must not shut this reopened list
+    if (_productNameAcActive && _productNameAcActive.owner !== input) _productNameAcActive.close();
+    if (!dd) {
+      hist = productNameHistoryRead();
+      dd = el("div", { class: "ac-dropdown ac-fixed", role: "listbox" });
+      // Keep focus on the input while the list is touched, so a tap on
+      // a suggestion is never lost to the input's blur.
+      dd.addEventListener("mousedown", (ev) => ev.preventDefault());
+      dd.addEventListener("pointerdown", () => { pointerDown = true; clearTimeout(upTimer); });
+      const release = () => { clearTimeout(upTimer); upTimer = setTimeout(() => { pointerDown = false; }, 400); };
+      dd.addEventListener("pointerup", release);
+      dd.addEventListener("pointercancel", release);
+      document.body.appendChild(dd);
+      document.addEventListener("pointerdown", onDocPointerDown, true);
+      window.addEventListener("scroll", onScroll, true);
+      _productNameAcActive = { owner: input, close };
+    }
+    place();
+    refresh();
+  }
+
+  input.addEventListener("focus", open);
+  input.addEventListener("click", () => { if (!dd) open(); });
+  input.addEventListener("input", () => { if (dd) { place(); refresh(); } else open(); });
+  input.addEventListener("blur", () => {
+    clearTimeout(blurTimer);
+    blurTimer = setTimeout(() => { if (!pointerDown) close(); }, 200);
+  });
+  input.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
+}
+
+// ---------------------------------------------------------------
+// Additional email recipients (per job)
+// ---------------------------------------------------------------
+// Extra addresses this ONE job should also be emailed to, in addition to
+// the fixed MWT recipients and the Designer Email. Stored on the job
+// itself (job.additionalEmails, an array of strings) so they save and
+// reopen with the draft. They are deliberately NOT added to any
+// autocomplete history, and are never printed in the PDF.
+function attachAdditionalEmails(block, job) {
+  if (!Array.isArray(job.additionalEmails)) job.additionalEmails = job.additionalEmails ? [String(job.additionalEmails)] : [];
+  const wrap = el("div", { class: "extra-emails" });
+  const rowsBox = el("div", {});
+  const addBtn = el("button", { type: "button", class: "extra-email-add" }, "+ Add Email");
+  wrap.appendChild(rowsBox);
+  wrap.appendChild(addBtn);
+  block.appendChild(wrap);
+
+  function draw(focusLast) {
+    rowsBox.innerHTML = "";
+    job.additionalEmails.forEach((val, i) => {
+      const input = el("input", {
+        type: "email",
+        placeholder: "Additional email",
+        value: val || "",
+        autocomplete: "off",
+        oninput: (e) => { job.additionalEmails[i] = e.target.value; scheduleAutosave(); }
+      });
+      const rm = el("button", {
+        type: "button",
+        class: "extra-email-remove",
+        title: "Remove this email",
+        onclick: () => { job.additionalEmails.splice(i, 1); scheduleAutosave(); draw(false); }
+      }, "Remove");
+      rowsBox.appendChild(el("div", { class: "extra-email-row" }, [input, rm]));
+      if (focusLast && i === job.additionalEmails.length - 1) setTimeout(() => { try { input.focus(); } catch (e) { /* ignore */ } }, 0);
+    });
+  }
+  addBtn.addEventListener("click", () => { job.additionalEmails.push(""); scheduleAutosave(); draw(true); });
+  draw(false);
+}
+
+// The usable extra recipients for a job: blanks skipped, case-insensitive
+// de-duplication (also against the Designer Email, so nobody is emailed
+// twice), and any malformed entries reported separately.
+function getAdditionalEmails(job) {
+  const valid = [], invalid = [];
+  const seen = new Set();
+  const designer = getDesignerEmail(job).toLowerCase();
+  if (designer) seen.add(designer);
+  const raw = Array.isArray(job.additionalEmails) ? job.additionalEmails : [];
+  raw.forEach((v) => {
+    const e = String(v || "").trim();
+    if (!e) return;
+    if (!isValidEmailFormat(e)) { invalid.push(e); return; }
+    const k = e.toLowerCase();
+    if (seen.has(k)) return;
+    seen.add(k);
+    valid.push(e);
+  });
+  return { valid, invalid };
+}
+
 function fieldBlock(f, value, onChange) {
   const wrapper = el("div", { class: "field" + (f.fullWidth ? " full" : "") });
   const label = el("label", {}, [f.label, f.required ? el("span", { class: "req" }, "*") : null]);
@@ -1549,13 +1747,13 @@ function renderLineItemsTable(job, spec) {
           });
           td.appendChild(select);
         } else {
-          td.appendChild(
-            el("input", {
-              type: "text",
-              value: row[c.id] || "",
-              oninput: (e) => { row[c.id] = e.target.value; scheduleAutosave(); }
-            })
-          );
+          const cellInput = el("input", {
+            type: "text",
+            value: row[c.id] || "",
+            oninput: (e) => { row[c.id] = e.target.value; scheduleAutosave(); }
+          });
+          td.appendChild(cellInput);
+          if (c.id === "productName") attachProductNameAutocomplete(cellInput, row, c.id);
         }
         tr.appendChild(td);
       });
@@ -3582,6 +3780,12 @@ function confirmSubmit(job, schema) {
     return;
   }
 
+  const extraCheck = getAdditionalEmails(job);
+  if (extraCheck.invalid.length) {
+    toast("Please correct or remove the additional email" + (extraCheck.invalid.length === 1 ? "" : "s") + " before submitting: " + extraCheck.invalid.join(", "), "error");
+    return;
+  }
+
   // A job whose status is already "submitted" needs an explicit,
   // clearly-worded confirmation before an intentional resend - shown
   // before the Designer-Email-missing check / "Submit this project?"
@@ -3814,6 +4018,7 @@ async function doSubmit(job, schema) {
         sidemark: job.fields.sidemark || "",
         projectNumber: job.projectNumber || "",
         designerEmail,
+        additionalEmails: getAdditionalEmails(job).valid,
         pdfBase64: base64Pdf
       };
 
@@ -3861,6 +4066,9 @@ async function doSubmit(job, schema) {
         // Local-only reusable contact profiles: same confirmed-success
         // point, nothing else. Never throws.
         saveContactProfilesFromJob(job, schema);
+        // Local-only remembered Product Names: same confirmed-success
+        // point. Never throws.
+        saveProductNamesFromJob(job);
         try {
           await persistJob(job, { silent: true });
           toast("Submitted successfully.", "success");
