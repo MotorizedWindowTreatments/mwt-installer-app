@@ -381,6 +381,10 @@ async function doPersistJobOnce(job, opts) {
     }
     throw err;
   }
+  // The save genuinely succeeded: only now learn reusable Designer /
+  // Design Firm / Product Name / line-item values from it. Best-effort and
+  // fully wrapped inside - can never change the outcome of this save.
+  learnAutocompleteFromSavedJob(job);
   updateJobInCache(job);
   renderSidebar();
   if (!opts.silent && canUpdateSharedUi()) {
@@ -501,6 +505,7 @@ async function render() {
     }
     state.currentJob = job;
     state.currentSchema = getFormSchema(job.formType);
+    primeAutocompleteLearning(job); // values already in this opened job are not "newly typed"
     content.appendChild(renderJobForm(job, state.currentSchema, { isNew: false }));
   } else if (state.route.type === "savedJobs") {
     content.appendChild(await renderSavedJobsList(state.route.filterStatus || null));
@@ -1023,7 +1028,7 @@ function deleteJobConfirm(id) {
     body: "This permanently deletes the job and any attached photos from this tablet. This cannot be undone.",
     confirmLabel: "Delete",
     confirmClass: "btn-danger",
-    onConfirm: async () => {
+    onConfirm: () => confirmDeleteAgain(async () => {
       await MwtDB.deleteJob(id);
       await refreshJobsCache();
       toast("Job deleted.");
@@ -1032,7 +1037,7 @@ function deleteJobConfirm(id) {
       } else {
         render();
       }
-    }
+    })
   });
 }
 
@@ -1439,14 +1444,45 @@ function contactProfileDisplay(group, p) {
 const MWT_PRODUCT_NAME_HISTORY_KEY = "mwt_product_name_history_v1";
 const PRODUCT_NAME_SUGGEST_RECENT = 10;
 const PRODUCT_NAME_SUGGEST_SEARCH = 30;
+// Product names the installer removed from the suggestions with the "x"
+// button (lower-cased). Checked when history is rebuilt from saved jobs
+// so a removed/misspelled name does not come straight back.
+const MWT_PRODUCT_NAME_SUPPRESSED_KEY = "mwt_product_name_suppressed_v1";
 
-function productNameHistoryRead() {
+// Line-item columns that learn and suggest their previous values. Each
+// has its OWN dedicated localStorage list (never mixed). A column with
+// a formType only applies on that form; "removable" shows the x button.
+const LINE_ITEM_AC = {
+  productName: { key: MWT_PRODUCT_NAME_HISTORY_KEY, removable: true },
+  liftSystem: { key: "mwt_lift_system_history_v1", formType: "blinds-shades" },
+  stack: { key: "mwt_stack_history_v1", formType: "blinds-shades" },
+  fasciaVal: { key: "mwt_fascia_val_history_v1", formType: "blinds-shades" }
+};
+
+function lineItemHistoryRead(key) {
   const out = [];
   try {
-    const d = JSON.parse(window.localStorage.getItem(MWT_PRODUCT_NAME_HISTORY_KEY) || "[]");
+    const d = JSON.parse(window.localStorage.getItem(key) || "[]");
     if (Array.isArray(d)) d.forEach((n) => { if (typeof n === "string" && n.trim()) out.push(n.trim()); });
   } catch (e) { return []; }
   return out;
+}
+
+function productNameHistoryRead() {
+  return lineItemHistoryRead(MWT_PRODUCT_NAME_HISTORY_KEY);
+}
+
+function productNameSuppressedRead() {
+  const out = new Set();
+  try {
+    const d = JSON.parse(window.localStorage.getItem(MWT_PRODUCT_NAME_SUPPRESSED_KEY) || "[]");
+    if (Array.isArray(d)) d.forEach((n) => { if (typeof n === "string" && n) out.add(n.toLowerCase()); });
+  } catch (e) { /* treat as empty */ }
+  return out;
+}
+
+function productNameSuppressedWrite(set) {
+  try { window.localStorage.setItem(MWT_PRODUCT_NAME_SUPPRESSED_KEY, JSON.stringify(Array.from(set))); } catch (e) { /* ignore */ }
 }
 
 // Called ONLY from the confirmed-success branch of doSubmit(). Never throws.
@@ -1469,9 +1505,207 @@ function saveProductNamesFromJob(job) {
   } catch (err) { /* storage unavailable/full - history simply isn't kept */ }
 }
 
+// ---------------------------------------------------------------
+// Learning autocomplete history from SAVED jobs
+// ---------------------------------------------------------------
+// History is updated only AFTER MwtDB.saveJob() has succeeded (called from
+// doPersistJobOnce), never before and never after a failed save, and is
+// strictly secondary: everything here is wrapped so a localStorage
+// problem can never affect the save. Only the reusable Designer / Sold To
+// contact fields (see CONTACT_PROFILE_GROUPS) and the line-item columns in
+// LINE_ITEM_AC are read - End User and jobsite fields are never touched.
+//
+// Autosave can fire part-way through typing, so for each job this session
+// remembers (in memory only) which history entries IT created; if the
+// job later no longer contains such a value (typo fixed, row removed,
+// profile identity changed) that provisional entry is dropped again.
+// Entries that already existed before are never removed this way.
+const _acLearnState = new Map(); // jobId -> { sig, seen, created, prof }
+
+function lineItemColumnValues(job, col) {
+  const out = [];
+  const seen = new Set();
+  (job.lineItems || []).forEach((row) => {
+    const v = String((row && row[col]) || "").trim();
+    if (!v) return;
+    const l = v.toLowerCase();
+    if (seen.has(l)) return;
+    seen.add(l);
+    out.push(v);
+  });
+  return out;
+}
+
+// { soldTo: {...}|null, designer: {...}|null } - same extraction and
+// "needs something to identify it" rule as saveContactProfilesFromJob.
+function contactProfileSnapshots(job, schema) {
+  const out = {};
+  (schema.sections || []).forEach((section) => {
+    const group = contactProfileGroupFor(section);
+    if (!group) return;
+    const p = {};
+    group.fields.forEach((id) => { p[id] = String((job.fields || {})[id] || "").trim(); });
+    out[group.key] = (p[group.titleField] || p[group.altTitleField]) ? p : null;
+  });
+  return out;
+}
+
+// Called when an existing saved job is opened: remembers (in memory) the
+// values it already contained, so a later save only treats values typed
+// from now on as newly entered (matters for names removed with the "x").
+function primeAutocompleteLearning(job) {
+  try {
+    if (_acLearnState.has(job.id)) return;
+    const st = { sig: "", seen: {}, created: {}, prof: {} };
+    Object.keys(LINE_ITEM_AC).forEach((c) => {
+      const cfg = LINE_ITEM_AC[c];
+      if (cfg.formType && cfg.formType !== job.formType) return;
+      st.seen[c] = new Set(lineItemColumnValues(job, c).map((v) => v.toLowerCase()));
+    });
+    _acLearnState.set(job.id, st);
+  } catch (e) { /* ignore */ }
+}
+
+function learnAutocompleteFromSavedJob(job) {
+  try {
+    const schema = getFormSchema(job.formType);
+    if (!schema) return;
+    const cols = Object.keys(LINE_ITEM_AC).filter((c) => !LINE_ITEM_AC[c].formType || LINE_ITEM_AC[c].formType === job.formType);
+    const vals = {};
+    cols.forEach((c) => { vals[c] = lineItemColumnValues(job, c); });
+    const snaps = contactProfileSnapshots(job, schema);
+    const sig = JSON.stringify([vals, snaps]);
+    let st = _acLearnState.get(job.id);
+    if (st && st.sig === sig) return; // nothing learnable changed since the last save - no writes
+    if (!st) { st = { sig: "", seen: {}, created: {}, prof: {} }; _acLearnState.set(job.id, st); }
+    st.sig = sig;
+    cols.forEach((c) => { try { learnLineItemColumn(c, vals[c], st); } catch (e) { /* ignore */ } });
+    try { learnContactProfiles(snaps, st); } catch (e) { /* ignore */ }
+  } catch (err) { /* history is a convenience only */ }
+}
+
+function learnLineItemColumn(col, cur, st) {
+  const cfg = LINE_ITEM_AC[col];
+  let hist = lineItemHistoryRead(cfg.key);
+  let changed = false;
+  const curLower = new Set(cur.map((v) => v.toLowerCase()));
+  const created = st.created[col] || (st.created[col] = new Set());
+  created.forEach((l) => {
+    if (curLower.has(l)) return;
+    const next = hist.filter((x) => x.toLowerCase() !== l);
+    if (next.length !== hist.length) { hist = next; changed = true; }
+    created.delete(l);
+  });
+  const seen = st.seen[col]; // undefined on the first save of this job in this session
+  const suppressed = cfg.removable ? productNameSuppressedRead() : null;
+  let suppressionChanged = false;
+  cur.slice().reverse().forEach((v) => { // reversed so the job's first row ends up most recent
+    const l = v.toLowerCase();
+    const newlyEntered = !!seen && !seen.has(l);
+    if (suppressed && suppressed.has(l)) {
+      // A removed name only returns when it is typed again in a later save,
+      // not merely because an already-open/older job still contains it.
+      if (!newlyEntered) return;
+      suppressed.delete(l);
+      suppressionChanged = true;
+    }
+    const idx = hist.findIndex((x) => x.toLowerCase() === l);
+    if (idx < 0) {
+      hist.unshift(v); created.add(l); changed = true;
+    } else if (newlyEntered && idx !== 0) {
+      const existing = hist.splice(idx, 1)[0]; hist.unshift(existing); changed = true;
+    }
+  });
+  st.seen[col] = curLower;
+  if (changed) window.localStorage.setItem(cfg.key, JSON.stringify(hist));
+  if (suppressionChanged) productNameSuppressedWrite(suppressed);
+}
+
+function learnContactProfiles(snaps, st) {
+  const all = contactProfilesReadAll();
+  let changed = false;
+  Object.keys(CONTACT_PROFILE_GROUPS).forEach((k) => {
+    if (!(k in snaps)) return; // this form has no such group
+    const group = CONTACT_PROFILE_GROUPS[k];
+    const list = all[k];
+    const p = snaps[k];
+    const ident = p ? contactProfileIdentity(group, p) : null;
+    const prev = st.prof[k];
+    if (prev && prev.created && prev.ident !== ident) {
+      const j = list.findIndex((x) => contactProfileIdentity(group, x) === prev.ident);
+      if (j >= 0) { list.splice(j, 1); changed = true; }
+      st.prof[k] = null;
+    }
+    if (!p) return;
+    const i = list.findIndex((x) => contactProfileIdentity(group, x) === ident);
+    if (i >= 0) {
+      const old = list[i];
+      const merged = {};
+      group.fields.forEach((id) => { merged[id] = p[id] || old[id] || ""; }); // a blank never erases a stored value
+      if (group.fields.some((id) => merged[id] !== old[id])) {
+        list.splice(i, 1); list.unshift(merged); changed = true;
+      }
+      if (!st.prof[k]) st.prof[k] = { ident, created: false };
+    } else {
+      list.unshift(p); changed = true;
+      st.prof[k] = { ident, created: true };
+    }
+  });
+  if (changed) window.localStorage.setItem(MWT_CONTACT_PROFILES_KEY, JSON.stringify(all));
+}
+
+// Rebuilds/extends the histories from the jobs already saved on this
+// tablet (state.jobsCache - the lightweight summaries, no photo data).
+// Existing history keeps its order and is never removed; anything found
+// only in older saved jobs is appended after it. Names removed with the
+// "x" are skipped. Runs once per app start; nothing here edits any job.
+function seedAutocompleteFromSavedJobs() {
+  try {
+    const jobs = (state.jobsCache || []).slice().sort((a, b) => (b.lastModified || "").localeCompare(a.lastModified || ""));
+    if (!jobs.length) return;
+    Object.keys(LINE_ITEM_AC).forEach((col) => {
+      try {
+        const cfg = LINE_ITEM_AC[col];
+        const hist = lineItemHistoryRead(cfg.key);
+        const have = new Set(hist.map((x) => x.toLowerCase()));
+        const suppressed = cfg.removable ? productNameSuppressedRead() : null;
+        let changed = false;
+        jobs.forEach((j) => {
+          if (cfg.formType && j.formType !== cfg.formType) return;
+          lineItemColumnValues(j, col).forEach((v) => {
+            const l = v.toLowerCase();
+            if (have.has(l) || (suppressed && suppressed.has(l))) return;
+            have.add(l); hist.push(v); changed = true;
+          });
+        });
+        if (changed) window.localStorage.setItem(cfg.key, JSON.stringify(hist));
+      } catch (e) { /* ignore this column */ }
+    });
+    try {
+      const all = contactProfilesReadAll();
+      let changed = false;
+      jobs.forEach((j) => {
+        const schema = getFormSchema(j.formType);
+        if (!schema) return;
+        const snaps = contactProfileSnapshots(j, schema);
+        Object.keys(CONTACT_PROFILE_GROUPS).forEach((k) => {
+          const p = snaps[k];
+          if (!p) return;
+          const group = CONTACT_PROFILE_GROUPS[k];
+          const ident = contactProfileIdentity(group, p);
+          if (all[k].some((x) => contactProfileIdentity(group, x) === ident)) return;
+          all[k].push(p); changed = true;
+        });
+      });
+      if (changed) window.localStorage.setItem(MWT_CONTACT_PROFILES_KEY, JSON.stringify(all));
+    } catch (e) { /* ignore profiles */ }
+  } catch (err) { /* history is a convenience only */ }
+}
+
 let _productNameAcActive = null; // the one open dropdown, if any
 
 function attachProductNameAutocomplete(input, row, colId) {
+  const cfg = LINE_ITEM_AC[colId] || LINE_ITEM_AC.productName;
   input.setAttribute("autocomplete", "off");
   let dd = null, hist = null, pointerDown = false, blurTimer = null, upTimer = null;
 
@@ -1517,16 +1751,38 @@ function attachProductNameAutocomplete(input, row, colId) {
     dd.innerHTML = "";
     dd.style.display = list.length ? "" : "none";
     list.forEach((n) => {
-      const item = el("div", { class: "ac-item", role: "option" }, el("div", { class: "ac-title" }, n));
+      const kids = [el("div", { class: "ac-title" }, n)];
+      if (cfg.removable) {
+        const rm = el("button", { type: "button", class: "ac-remove", title: "Remove from suggestions", "aria-label": "Remove " + n }, "\u00d7");
+        // Removes ONLY this remembered suggestion; must not also select it.
+        rm.addEventListener("click", (ev) => { ev.preventDefault(); ev.stopPropagation(); removeSuggestion(n); });
+        kids.push(rm);
+      }
+      const item = el("div", { class: "ac-item" + (cfg.removable ? " ac-item-removable" : ""), role: "option" }, kids);
       item.addEventListener("click", (ev) => { ev.preventDefault(); pick(n); });
       dd.appendChild(item);
     });
+  }
+  // Forgets one remembered Product Name (and remembers that it was
+  // removed so a rebuild from saved jobs does not bring it back). Never
+  // touches any job or line item.
+  function removeSuggestion(name) {
+    const lower = name.toLowerCase();
+    try {
+      const keep = lineItemHistoryRead(cfg.key).filter((x) => x.toLowerCase() !== lower);
+      window.localStorage.setItem(cfg.key, JSON.stringify(keep));
+      const sup = productNameSuppressedRead();
+      sup.add(lower);
+      productNameSuppressedWrite(sup);
+    } catch (e) { /* storage unavailable - still removed from this list below */ }
+    hist = hist.filter((x) => x.toLowerCase() !== lower);
+    refresh();
   }
   function open() {
     clearTimeout(blurTimer); // a pending close from an earlier blur must not shut this reopened list
     if (_productNameAcActive && _productNameAcActive.owner !== input) _productNameAcActive.close();
     if (!dd) {
-      hist = productNameHistoryRead();
+      hist = lineItemHistoryRead(cfg.key);
       dd = el("div", { class: "ac-dropdown ac-fixed", role: "listbox" });
       // Keep focus on the input while the list is touched, so a tap on
       // a suggestion is never lost to the input's blur.
@@ -1705,6 +1961,130 @@ function renderYesNoCount(f, job) {
 // Line items table
 // ---------------------------------------------------------------
 
+// ---------------------------------------------------------------
+// Floating line-item column header
+// ---------------------------------------------------------------
+// The red header row can't simply be position:sticky: .table-scroll has
+// overflow-x:auto (so it is also the vertical sticky container) but no
+// height of its own, so the page scrolls underneath it. Instead a
+// visual-only clone of the header is shown fixed just under the top bar
+// while the real header is scrolled out of view and the table is still
+// on screen. It lives INSIDE the table's own container (so it is removed
+// with it), copies the real column widths, follows .table-scroll's
+// horizontal scroll, ignores pointer events, and contains no inputs.
+// All instances share ONE set of window listeners, which are removed
+// when the last table is gone.
+const _lineHeaderFloats = new Set();
+let _lineHeaderListening = false;
+let _lineHeaderRaf = 0;
+
+function _lineHeaderScheduleAll() {
+  if (_lineHeaderRaf) return;
+  _lineHeaderRaf = requestAnimationFrame(() => {
+    _lineHeaderRaf = 0;
+    Array.from(_lineHeaderFloats).forEach((inst) => inst.update(true));
+  });
+}
+
+function _lineHeaderListen(on) {
+  if (on === _lineHeaderListening) return;
+  _lineHeaderListening = on;
+  const fn = _lineHeaderScheduleAll;
+  const act = on ? "addEventListener" : "removeEventListener";
+  window[act]("scroll", fn, true); // capture: also catches scrolling inner containers
+  window[act]("resize", fn);
+  window[act]("orientationchange", fn);
+}
+
+function attachFloatingLineHeader(container, scroll, table) {
+  const thead = table.querySelector("thead");
+  if (!thead || typeof requestAnimationFrame !== "function") return;
+
+  const floatBox = el("div", { class: "line-header-float", "aria-hidden": "true" });
+  const floatTable = el("table", { class: "line-table" });
+  floatBox.appendChild(floatTable);
+  container.appendChild(floatBox);
+
+  let everConnected = false;
+  let measuredWidth = -1;
+  let ro = null;
+  let shown = false;
+
+  function destroy() {
+    _lineHeaderFloats.delete(inst);
+    if (ro) { try { ro.disconnect(); } catch (e) { /* ignore */ } ro = null; }
+    scroll.removeEventListener("scroll", onInnerScroll);
+    if (floatBox.parentNode) floatBox.parentNode.removeChild(floatBox);
+    if (!_lineHeaderFloats.size) _lineHeaderListen(false);
+  }
+
+  // Copies the real header cells and their rendered widths.
+  function measure() {
+    floatTable.innerHTML = "";
+    const clone = thead.cloneNode(true);
+    floatTable.appendChild(clone);
+    const real = thead.querySelectorAll("th");
+    const copy = clone.querySelectorAll("th");
+    real.forEach((th, i) => {
+      const w = th.getBoundingClientRect().width;
+      if (copy[i]) { copy[i].style.width = w + "px"; copy[i].style.minWidth = w + "px"; copy[i].style.maxWidth = w + "px"; }
+    });
+    const tw = table.getBoundingClientRect().width;
+    floatTable.style.width = tw + "px";
+    floatTable.style.minWidth = tw + "px";
+    measuredWidth = tw;
+  }
+
+  function syncX() {
+    floatTable.style.transform = "translateX(" + (-scroll.scrollLeft) + "px)";
+  }
+  function onInnerScroll() { syncX(); }
+  scroll.addEventListener("scroll", onInnerScroll, { passive: true });
+
+  function update(fromGlobal) {
+    if (!container.isConnected) {
+      if (everConnected) destroy();
+      return;
+    }
+    everConnected = true;
+    const bar = document.getElementById("topbar");
+    const barBottom = bar ? Math.max(0, bar.getBoundingClientRect().bottom) : 0;
+    const head = thead.getBoundingClientRect();
+    const tbl = table.getBoundingClientRect();
+    const headH = head.height;
+    // Show once the real header has scrolled up under the top bar, while
+    // the bottom of the table is still below it.
+    const want = head.height > 0 && head.top < barBottom && tbl.bottom > barBottom;
+    if (!want) {
+      if (shown) { floatBox.style.display = "none"; shown = false; }
+      return;
+    }
+    if (!shown || Math.abs(tbl.width - measuredWidth) > 0.5) {
+      floatBox.style.display = "block";
+      measure();
+      shown = true;
+    }
+    const box = scroll.getBoundingClientRect();
+    floatBox.style.left = (box.left + scroll.clientLeft) + "px";
+    floatBox.style.width = scroll.clientWidth + "px";
+    floatBox.style.height = headH + "px";
+    // Stops with the table: slides up under the top bar as the end of the table arrives.
+    floatBox.style.top = Math.min(barBottom, tbl.bottom - headH) + "px";
+    syncX();
+  }
+
+  const inst = { update };
+  _lineHeaderFloats.add(inst);
+  _lineHeaderListen(true);
+  if (typeof ResizeObserver === "function") {
+    ro = new ResizeObserver(() => { measuredWidth = -1; _lineHeaderScheduleAll(); });
+    ro.observe(table);
+  }
+  requestAnimationFrame(() => update(false));
+  // Safety net: a table that never got attached to the page cleans itself up.
+  setTimeout(() => { if (!container.isConnected) destroy(); }, 3000);
+}
+
 function renderLineItemsTable(job, spec) {
   const container = el("div", {});
   if (spec.columns.length > 8) {
@@ -1753,7 +2133,8 @@ function renderLineItemsTable(job, spec) {
             oninput: (e) => { row[c.id] = e.target.value; scheduleAutosave(); }
           });
           td.appendChild(cellInput);
-          if (c.id === "productName") attachProductNameAutocomplete(cellInput, row, c.id);
+          const acCfg = LINE_ITEM_AC[c.id];
+          if (acCfg && (!acCfg.formType || acCfg.formType === job.formType)) attachProductNameAutocomplete(cellInput, row, c.id);
         }
         tr.appendChild(td);
       });
@@ -1804,6 +2185,7 @@ function renderLineItemsTable(job, spec) {
 
   scroll.appendChild(table);
   container.appendChild(scroll);
+  attachFloatingLineHeader(container, scroll, table);
 
   const addBar = el("div", { class: "add-row-bar" });
   addBar.appendChild(
@@ -4063,12 +4445,6 @@ async function doSubmit(job, schema) {
         // Local-only Designer Email history: updated here, at the
         // confirmed success point only. Never throws.
         saveDesignerEmailFromJob(job);
-        // Local-only reusable contact profiles: same confirmed-success
-        // point, nothing else. Never throws.
-        saveContactProfilesFromJob(job, schema);
-        // Local-only remembered Product Names: same confirmed-success
-        // point. Never throws.
-        saveProductNamesFromJob(job);
         try {
           await persistJob(job, { silent: true });
           toast("Submitted successfully.", "success");
@@ -4139,6 +4515,19 @@ function blobToBase64(blob) {
 // ---------------------------------------------------------------
 // Modal
 // ---------------------------------------------------------------
+
+// Second, final confirmation shown after the existing Delete confirmation
+// of a saved/submitted file (job or weekly itinerary). The delete itself
+// only runs from THIS dialog's confirm button.
+function confirmDeleteAgain(onConfirm) {
+  openModal({
+    title: "Are you absolutely sure?",
+    body: "This action cannot be undone. Please confirm that you really want to delete this file.",
+    confirmLabel: "Yes, Delete",
+    confirmClass: "btn-danger",
+    onConfirm
+  });
+}
 
 function openModal({ title, body, bodyNode, confirmLabel, confirmClass, onConfirm, hideCancel, cancelLabel, wide }) {
   const overlay = el("div", { class: "modal-overlay", onclick: (e) => { if (e.target === overlay) close(); } });
@@ -4711,7 +5100,7 @@ async function renderAdminDashboard() {
       body: "This will remove this job from the Administrator archive and move its archived PDF to Google Drive Trash. An email that was already sent cannot be recalled.",
       confirmLabel: "Delete",
       confirmClass: "btn-danger",
-      onConfirm: () => doDeleteSubmission(row)
+      onConfirm: () => confirmDeleteAgain(() => doDeleteSubmission(row))
     });
   }
 
@@ -4771,6 +5160,9 @@ document.addEventListener("DOMContentLoaded", async () => {
     await cleanupOldSubmittedJobs();
     await cleanupOldSubmittedItineraries();
     render();
+    // Rebuild autocomplete history from jobs already saved on this tablet
+    // (after first paint, best-effort, never blocks opening the app).
+    setTimeout(seedAutocompleteFromSavedJobs, 1500);
   } else if (getAdminToken()) {
     // Already authorized as Administrator - Submitted Jobs itself needs
     // a connection to load, but opening the app does not.
