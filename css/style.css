@@ -1300,3 +1300,29 @@ body.pdf-viewer-open {
   cursor: pointer;
 }
 .extra-email-remove { color: #a12a2a; }
+.ac-item-removable { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ac-item-removable .ac-title { flex: 1; min-width: 0; }
+.ac-remove {
+  flex: 0 0 auto;
+  min-width: 44px;
+  min-height: 36px;
+  border: 0;
+  background: transparent;
+  color: #a12a2a;
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+/* Floating copy of the red line-item header (see attachFloatingLineHeader) */
+.line-header-float {
+  position: fixed;
+  display: none;
+  z-index: 4; /* under the sticky top bar (5), above page content */
+  overflow: hidden;
+  pointer-events: none;
+  background: var(--mwt-red);
+  box-shadow: 0 2px 6px rgba(0,0,0,0.18);
+}
+.line-header-float .line-table { table-layout: fixed; min-width: 0; will-change: transform; }
+.line-header-float .line-table th { position: static; }
