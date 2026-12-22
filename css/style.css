@@ -1301,7 +1301,7 @@ body.pdf-viewer-open {
 }
 .extra-email-remove { color: #a12a2a; }
 .ac-item-removable { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.ac-item-removable .ac-title { flex: 1; min-width: 0; }
+.ac-item-removable .ac-title, .ac-item-removable .ac-text { flex: 1; min-width: 0; }
 .ac-remove {
   flex: 0 0 auto;
   min-width: 44px;
@@ -1314,15 +1314,25 @@ body.pdf-viewer-open {
   cursor: pointer;
 }
 
-/* Floating copy of the red line-item header (see attachFloatingLineHeader) */
-.line-header-float {
-  position: fixed;
-  display: none;
-  z-index: 4; /* under the sticky top bar (5), above page content */
+/* Sticky copy of the red line-item header (see attachStickyLineHeader).
+   Vertical behavior is plain CSS sticky inside .line-sticky-wrap, which
+   contains only the table, so it ends where the table ends. */
+.line-header-sticky {
+  position: sticky;
+  top: var(--line-header-top, 0px); /* real top bar height, set from JS */
+  z-index: 3; /* above the table, under the top bar (5) and the suggestion lists */
+  display: none; /* shown once measured */
   overflow: hidden;
   pointer-events: none;
   background: var(--mwt-red);
-  box-shadow: 0 2px 6px rgba(0,0,0,0.18);
+  border-radius: calc(var(--radius) - 1px) calc(var(--radius) - 1px) 0 0;
 }
-.line-header-float .line-table { table-layout: fixed; min-width: 0; will-change: transform; }
-.line-header-float .line-table th { position: static; }
+.line-header-sticky .line-table { table-layout: fixed; min-width: 0; will-change: transform; }
+.line-header-sticky .line-table th { position: static; }
+
+/* #content clipped sideways with overflow-x:hidden, which also made it the
+   (non-scrolling) vertical scroll container and stopped position:sticky
+   from working inside it. overflow-x:clip clips identically without that. */
+@supports (overflow-x: clip) {
+  #content { overflow-x: clip; overflow-y: visible; }
+}
