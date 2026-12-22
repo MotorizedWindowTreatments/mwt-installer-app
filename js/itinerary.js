@@ -587,11 +587,11 @@ async function renderItineraryListRoute() {
               body: "This permanently deletes this itinerary from this device. This cannot be undone.",
               confirmLabel: "Delete",
               confirmClass: "btn-danger",
-              onConfirm: async () => {
+              onConfirm: () => confirmDeleteAgain(async () => {
                 await MwtItineraryDB.deleteItinerary(it.id);
                 toast("Weekly itinerary deleted.");
                 render();
-              }
+              })
             });
           }
         }, "Delete")
@@ -1497,7 +1497,7 @@ async function renderItineraryAdminSection(resultsBox, filterBar) {
       body: "The archived PDF will be moved to Google Drive Trash, and the submission record will be removed from the Weekly Itineraries Sheet tab. An email that was already sent cannot be recalled.",
       confirmLabel: "Delete",
       confirmClass: "btn-danger",
-      onConfirm: () => doDeleteItinerary(row)
+      onConfirm: () => confirmDeleteAgain(() => doDeleteItinerary(row))
     });
   }
 
