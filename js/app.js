@@ -1198,6 +1198,22 @@ const MWT_DESIGNER_EMAIL_HISTORY_KEY = "mwt_designer_email_history_v1";
 const DESIGNER_EMAIL_FIELD_IDS = ["email", "designerEmail"];
 const DESIGNER_EMAIL_SUGGEST_RECENT = 15;
 const DESIGNER_EMAIL_SUGGEST_SEARCH = 30;
+// Designer Emails the installer removed from the suggestions with the
+// "x" button (lower-cased). Checked before an email is learned again.
+const MWT_DESIGNER_EMAIL_SUPPRESSED_KEY = "mwt_designer_email_suppressed_v1";
+
+function designerEmailSuppressedRead() {
+  const out = new Set();
+  try {
+    const d = JSON.parse(window.localStorage.getItem(MWT_DESIGNER_EMAIL_SUPPRESSED_KEY) || "[]");
+    if (Array.isArray(d)) d.forEach((n) => { if (typeof n === "string" && n) out.add(n.toLowerCase()); });
+  } catch (e) { /* treat as empty */ }
+  return out;
+}
+
+function designerEmailSuppressedWrite(set) {
+  try { window.localStorage.setItem(MWT_DESIGNER_EMAIL_SUPPRESSED_KEY, JSON.stringify(Array.from(set))); } catch (e) { /* ignore */ }
+}
 
 function designerEmailHistoryRead() {
   const out = [];
@@ -1214,13 +1230,35 @@ function saveDesignerEmailFromJob(job) {
   try {
     const e = getDesignerEmail(job);
     if (!e || !isValidEmailFormat(e)) return;
-    const list = designerEmailHistoryRead().filter((x) => x.toLowerCase() !== e.toLowerCase());
+    const lower = e.toLowerCase();
+    // A removed email only returns when it was typed into this job after
+    // the job was opened/last submitted - not merely because an older job
+    // that already contained it is submitted again.
+    const st = _acLearnState.get(job.id);
+    const newlyEntered = !!st && (st.email === undefined || st.email !== lower);
+    if (st) st.email = lower;
+    const sup = designerEmailSuppressedRead();
+    if (sup.has(lower)) {
+      if (!newlyEntered) return;
+      sup.delete(lower);
+      designerEmailSuppressedWrite(sup);
+    }
+    const list = designerEmailHistoryRead().filter((x) => x.toLowerCase() !== lower);
     list.unshift(e);
     window.localStorage.setItem(MWT_DESIGNER_EMAIL_HISTORY_KEY, JSON.stringify(list));
   } catch (err) { /* storage unavailable/full - history simply isn't kept */ }
 }
 
 let _designerEmailAcActive = null; // the one open dropdown, if any
+
+// The small "x" shown on every saved suggestion row. It only forgets that
+// one remembered suggestion: it never selects the row and never touches
+// the form, any saved job or any submitted data.
+function makeSuggestionRemoveButton(label, onRemove) {
+  const rm = el("button", { type: "button", class: "ac-remove", title: "Remove from suggestions", "aria-label": "Remove " + label }, "\u00d7");
+  rm.addEventListener("click", (ev) => { ev.preventDefault(); ev.stopPropagation(); onRemove(); });
+  return rm;
+}
 
 function attachDesignerEmailAutocomplete(block, input, fieldId, job, profileCtx, withEmails) {
   if (!input) return;
@@ -1263,6 +1301,28 @@ function attachDesignerEmailAutocomplete(block, input, fieldId, job, profileCtx,
     close();
     try { input.blur(); } catch (e) { /* ignore */ }
   }
+  // Forgets one remembered Designer Email only (and remembers that it was
+  // removed). Does not touch the job, its fields, saved contact profiles,
+  // additional recipients or email sending.
+  function removeEmail(email) {
+    const lower = email.toLowerCase();
+    try {
+      const keep = designerEmailHistoryRead().filter((x) => x.toLowerCase() !== lower);
+      window.localStorage.setItem(MWT_DESIGNER_EMAIL_HISTORY_KEY, JSON.stringify(keep));
+      const sup = designerEmailSuppressedRead();
+      sup.add(lower);
+      designerEmailSuppressedWrite(sup);
+    } catch (e) { /* storage unavailable - still removed from this list below */ }
+    hist = hist.filter((x) => x.toLowerCase() !== lower);
+    refresh();
+  }
+  // Forgets one saved reusable profile only (never a job or a form field).
+  function removeProfile(p) {
+    const ident = contactProfileIdentity(profileCtx.group, p);
+    contactProfileRemove(profileCtx.group, ident);
+    profiles = profiles.filter((x) => contactProfileIdentity(profileCtx.group, x) !== ident);
+    refresh();
+  }
   function refresh() {
     if (!dd) return;
     const q = input.value.trim().toLowerCase();
@@ -1278,16 +1338,22 @@ function attachDesignerEmailAutocomplete(block, input, fieldId, job, profileCtx,
     if (profs.length && emails.length) dd.appendChild(el("div", { class: "ac-heading" }, "Saved contacts"));
     profs.forEach((p) => {
       const t = contactProfileDisplay(profileCtx.group, p);
-      const row = el("div", { class: "ac-item", role: "option" }, [
-        el("div", { class: "ac-title" }, t.title),
-        t.sub ? el("div", { class: "ac-sub" }, t.sub) : null
+      const row = el("div", { class: "ac-item ac-item-removable", role: "option" }, [
+        el("div", { class: "ac-text" }, [
+          el("div", { class: "ac-title" }, t.title),
+          t.sub ? el("div", { class: "ac-sub" }, t.sub) : null
+        ]),
+        makeSuggestionRemoveButton(t.title || "saved contact", () => removeProfile(p))
       ]);
       row.addEventListener("click", (ev) => { ev.preventDefault(); pickProfile(p); });
       dd.appendChild(row);
     });
     if (profs.length && emails.length) dd.appendChild(el("div", { class: "ac-heading" }, "Email only"));
     emails.forEach((e) => {
-      const row = el("div", { class: "ac-item", role: "option" }, el("div", { class: "ac-title" }, e));
+      const row = el("div", { class: "ac-item ac-item-removable", role: "option" }, [
+        el("div", { class: "ac-title" }, e),
+        makeSuggestionRemoveButton(e, () => removeEmail(e))
+      ]);
       row.addEventListener("click", (ev) => { ev.preventDefault(); pick(e); });
       dd.appendChild(row);
     });
@@ -1393,6 +1459,46 @@ function contactProfileIdentity(group, p) {
   return group.identity.map((id) => (p[id] || "").trim().toLowerCase()).join("|");
 }
 
+// Saved profiles the installer removed with the "x" button, remembered by
+// their normalized identity (see contactProfileIdentity), separately for
+// soldTo and designer. Checked before a profile is learned/seeded again.
+const MWT_CONTACT_SUPPRESSED_KEY = "mwt_contact_suppressed_v1";
+
+function contactProfileSuppressedRead() {
+  const out = { soldTo: new Set(), designer: new Set() };
+  try {
+    const d = JSON.parse(window.localStorage.getItem(MWT_CONTACT_SUPPRESSED_KEY) || "{}");
+    if (d && typeof d === "object") {
+      Object.keys(out).forEach((k) => {
+        if (Array.isArray(d[k])) d[k].forEach((x) => { if (typeof x === "string" && x) out[k].add(x); });
+      });
+    }
+  } catch (e) { /* treat as empty */ }
+  return out;
+}
+
+function contactProfileSuppressedWrite(sup) {
+  try {
+    window.localStorage.setItem(MWT_CONTACT_SUPPRESSED_KEY, JSON.stringify({
+      soldTo: Array.from(sup.soldTo), designer: Array.from(sup.designer)
+    }));
+  } catch (e) { /* ignore */ }
+}
+
+// Forgets one saved reusable profile (and remembers that it was removed
+// so a rebuild from saved jobs does not bring it back). Touches no job
+// and no form field.
+function contactProfileRemove(group, ident) {
+  try {
+    const all = contactProfilesReadAll();
+    all[group.key] = all[group.key].filter((x) => contactProfileIdentity(group, x) !== ident);
+    window.localStorage.setItem(MWT_CONTACT_PROFILES_KEY, JSON.stringify(all));
+    const sup = contactProfileSuppressedRead();
+    sup[group.key].add(ident);
+    contactProfileSuppressedWrite(sup);
+  } catch (e) { /* storage unavailable - still removed from the open list */ }
+}
+
 // Called ONLY from the confirmed-success branch of doSubmit() (first
 // submission or resubmission). Never throws.
 function saveContactProfilesFromJob(job, schema) {
@@ -1453,10 +1559,10 @@ const MWT_PRODUCT_NAME_SUPPRESSED_KEY = "mwt_product_name_suppressed_v1";
 // has its OWN dedicated localStorage list (never mixed). A column with
 // a formType only applies on that form; "removable" shows the x button.
 const LINE_ITEM_AC = {
-  productName: { key: MWT_PRODUCT_NAME_HISTORY_KEY, removable: true },
-  liftSystem: { key: "mwt_lift_system_history_v1", formType: "blinds-shades" },
-  stack: { key: "mwt_stack_history_v1", formType: "blinds-shades" },
-  fasciaVal: { key: "mwt_fascia_val_history_v1", formType: "blinds-shades" }
+  productName: { key: MWT_PRODUCT_NAME_HISTORY_KEY, supKey: MWT_PRODUCT_NAME_SUPPRESSED_KEY, removable: true },
+  liftSystem: { key: "mwt_lift_system_history_v1", supKey: "mwt_lift_system_suppressed_v1", removable: true, formType: "blinds-shades" },
+  stack: { key: "mwt_stack_history_v1", supKey: "mwt_stack_suppressed_v1", removable: true, formType: "blinds-shades" },
+  fasciaVal: { key: "mwt_fascia_val_history_v1", supKey: "mwt_fascia_val_suppressed_v1", removable: true, formType: "blinds-shades" }
 };
 
 function lineItemHistoryRead(key) {
@@ -1472,17 +1578,19 @@ function productNameHistoryRead() {
   return lineItemHistoryRead(MWT_PRODUCT_NAME_HISTORY_KEY);
 }
 
-function productNameSuppressedRead() {
+// key defaults to the Product Name list; the other line-item columns pass
+// their own dedicated suppression key (cfg.supKey) so lists never mix.
+function productNameSuppressedRead(key) {
   const out = new Set();
   try {
-    const d = JSON.parse(window.localStorage.getItem(MWT_PRODUCT_NAME_SUPPRESSED_KEY) || "[]");
+    const d = JSON.parse(window.localStorage.getItem(key || MWT_PRODUCT_NAME_SUPPRESSED_KEY) || "[]");
     if (Array.isArray(d)) d.forEach((n) => { if (typeof n === "string" && n) out.add(n.toLowerCase()); });
   } catch (e) { /* treat as empty */ }
   return out;
 }
 
-function productNameSuppressedWrite(set) {
-  try { window.localStorage.setItem(MWT_PRODUCT_NAME_SUPPRESSED_KEY, JSON.stringify(Array.from(set))); } catch (e) { /* ignore */ }
+function productNameSuppressedWrite(set, key) {
+  try { window.localStorage.setItem(key || MWT_PRODUCT_NAME_SUPPRESSED_KEY, JSON.stringify(Array.from(set))); } catch (e) { /* ignore */ }
 }
 
 // Called ONLY from the confirmed-success branch of doSubmit(). Never throws.
@@ -1520,7 +1628,7 @@ function saveProductNamesFromJob(job) {
 // job later no longer contains such a value (typo fixed, row removed,
 // profile identity changed) that provisional entry is dropped again.
 // Entries that already existed before are never removed this way.
-const _acLearnState = new Map(); // jobId -> { sig, seen, created, prof }
+const _acLearnState = new Map(); // jobId -> { sig, seen, created, prof, profSeen, email }
 
 function lineItemColumnValues(job, col) {
   const out = [];
@@ -1556,12 +1664,21 @@ function contactProfileSnapshots(job, schema) {
 function primeAutocompleteLearning(job) {
   try {
     if (_acLearnState.has(job.id)) return;
-    const st = { sig: "", seen: {}, created: {}, prof: {} };
+    const st = { sig: "", seen: {}, created: {}, prof: {}, profSeen: {} };
     Object.keys(LINE_ITEM_AC).forEach((c) => {
       const cfg = LINE_ITEM_AC[c];
       if (cfg.formType && cfg.formType !== job.formType) return;
       st.seen[c] = new Set(lineItemColumnValues(job, c).map((v) => v.toLowerCase()));
     });
+    // saved profiles / Designer Email this job already contained are not "newly typed" either
+    const schema = getFormSchema(job.formType);
+    if (schema) {
+      const snaps = contactProfileSnapshots(job, schema);
+      Object.keys(snaps).forEach((k) => {
+        st.profSeen[k] = snaps[k] ? contactProfileIdentity(CONTACT_PROFILE_GROUPS[k], snaps[k]) : null;
+      });
+    }
+    st.email = getDesignerEmail(job).toLowerCase();
     _acLearnState.set(job.id, st);
   } catch (e) { /* ignore */ }
 }
@@ -1577,7 +1694,7 @@ function learnAutocompleteFromSavedJob(job) {
     const sig = JSON.stringify([vals, snaps]);
     let st = _acLearnState.get(job.id);
     if (st && st.sig === sig) return; // nothing learnable changed since the last save - no writes
-    if (!st) { st = { sig: "", seen: {}, created: {}, prof: {} }; _acLearnState.set(job.id, st); }
+    if (!st) { st = { sig: "", seen: {}, created: {}, prof: {}, profSeen: {} }; _acLearnState.set(job.id, st); }
     st.sig = sig;
     cols.forEach((c) => { try { learnLineItemColumn(c, vals[c], st); } catch (e) { /* ignore */ } });
     try { learnContactProfiles(snaps, st); } catch (e) { /* ignore */ }
@@ -1597,7 +1714,7 @@ function learnLineItemColumn(col, cur, st) {
     created.delete(l);
   });
   const seen = st.seen[col]; // undefined on the first save of this job in this session
-  const suppressed = cfg.removable ? productNameSuppressedRead() : null;
+  const suppressed = cfg.removable ? productNameSuppressedRead(cfg.supKey) : null;
   let suppressionChanged = false;
   cur.slice().reverse().forEach((v) => { // reversed so the job's first row ends up most recent
     const l = v.toLowerCase();
@@ -1618,12 +1735,15 @@ function learnLineItemColumn(col, cur, st) {
   });
   st.seen[col] = curLower;
   if (changed) window.localStorage.setItem(cfg.key, JSON.stringify(hist));
-  if (suppressionChanged) productNameSuppressedWrite(suppressed);
+  if (suppressionChanged) productNameSuppressedWrite(suppressed, cfg.supKey);
 }
 
 function learnContactProfiles(snaps, st) {
   const all = contactProfilesReadAll();
+  const sup = contactProfileSuppressedRead();
+  let supChanged = false;
   let changed = false;
+  if (!st.profSeen) st.profSeen = {};
   Object.keys(CONTACT_PROFILE_GROUPS).forEach((k) => {
     if (!(k in snaps)) return; // this form has no such group
     const group = CONTACT_PROFILE_GROUPS[k];
@@ -1636,7 +1756,15 @@ function learnContactProfiles(snaps, st) {
       if (j >= 0) { list.splice(j, 1); changed = true; }
       st.prof[k] = null;
     }
+    const seenIdent = st.profSeen[k]; // undefined on the first save of this job in this session
+    st.profSeen[k] = p ? ident : null;
     if (!p) return;
+    if (sup[k].has(ident)) {
+      // A removed profile only returns when it is entered again in a later
+      // save, not merely because an already-open/older job contains it.
+      if (seenIdent === undefined || seenIdent === ident) return;
+      sup[k].delete(ident); supChanged = true;
+    }
     const i = list.findIndex((x) => contactProfileIdentity(group, x) === ident);
     if (i >= 0) {
       const old = list[i];
@@ -1652,6 +1780,7 @@ function learnContactProfiles(snaps, st) {
     }
   });
   if (changed) window.localStorage.setItem(MWT_CONTACT_PROFILES_KEY, JSON.stringify(all));
+  if (supChanged) contactProfileSuppressedWrite(sup);
 }
 
 // Rebuilds/extends the histories from the jobs already saved on this
@@ -1668,7 +1797,7 @@ function seedAutocompleteFromSavedJobs() {
         const cfg = LINE_ITEM_AC[col];
         const hist = lineItemHistoryRead(cfg.key);
         const have = new Set(hist.map((x) => x.toLowerCase()));
-        const suppressed = cfg.removable ? productNameSuppressedRead() : null;
+        const suppressed = cfg.removable ? productNameSuppressedRead(cfg.supKey) : null;
         let changed = false;
         jobs.forEach((j) => {
           if (cfg.formType && j.formType !== cfg.formType) return;
@@ -1683,6 +1812,7 @@ function seedAutocompleteFromSavedJobs() {
     });
     try {
       const all = contactProfilesReadAll();
+      const supProf = contactProfileSuppressedRead();
       let changed = false;
       jobs.forEach((j) => {
         const schema = getFormSchema(j.formType);
@@ -1693,6 +1823,7 @@ function seedAutocompleteFromSavedJobs() {
           if (!p) return;
           const group = CONTACT_PROFILE_GROUPS[k];
           const ident = contactProfileIdentity(group, p);
+          if (supProf[k].has(ident)) return; // removed with the "x"
           if (all[k].some((x) => contactProfileIdentity(group, x) === ident)) return;
           all[k].push(p); changed = true;
         });
@@ -1763,7 +1894,7 @@ function attachProductNameAutocomplete(input, row, colId) {
       dd.appendChild(item);
     });
   }
-  // Forgets one remembered Product Name (and remembers that it was
+  // Forgets one remembered suggestion of this column (and remembers that it was
   // removed so a rebuild from saved jobs does not bring it back). Never
   // touches any job or line item.
   function removeSuggestion(name) {
@@ -1771,9 +1902,9 @@ function attachProductNameAutocomplete(input, row, colId) {
     try {
       const keep = lineItemHistoryRead(cfg.key).filter((x) => x.toLowerCase() !== lower);
       window.localStorage.setItem(cfg.key, JSON.stringify(keep));
-      const sup = productNameSuppressedRead();
+      const sup = productNameSuppressedRead(cfg.supKey);
       sup.add(lower);
-      productNameSuppressedWrite(sup);
+      productNameSuppressedWrite(sup, cfg.supKey);
     } catch (e) { /* storage unavailable - still removed from this list below */ }
     hist = hist.filter((x) => x.toLowerCase() !== lower);
     refresh();
@@ -1962,67 +2093,106 @@ function renderYesNoCount(f, job) {
 // ---------------------------------------------------------------
 
 // ---------------------------------------------------------------
-// Floating line-item column header
+// Sticky line-item column header
 // ---------------------------------------------------------------
-// The red header row can't simply be position:sticky: .table-scroll has
-// overflow-x:auto (so it is also the vertical sticky container) but no
-// height of its own, so the page scrolls underneath it. Instead a
-// visual-only clone of the header is shown fixed just under the top bar
-// while the real header is scrolled out of view and the table is still
-// on screen. It lives INSIDE the table's own container (so it is removed
-// with it), copies the real column widths, follows .table-scroll's
-// horizontal scroll, ignores pointer events, and contains no inputs.
-// All instances share ONE set of window listeners, which are removed
-// when the last table is gone.
-const _lineHeaderFloats = new Set();
+// While the page scrolls, the red column header stays visible directly
+// under the top bar and stops when the line-item table ends. The vertical
+// behavior is pure CSS (position:sticky, see .line-header-sticky): a
+// visual-only copy of the real header sits in a wrapper that contains
+// ONLY the table, directly over the real header (the table is pulled up
+// by the copy's exact height, so no space is added and nothing shifts).
+// JavaScript only (re)measures the real column widths and top bar height
+// on resize/orientation/size changes and mirrors .table-scroll's own
+// horizontal scroll - nothing listens to vertical scrolling. The copy has
+// no inputs, ignores pointer events and is removed with its table; the
+// few shared listeners go away when the last table is gone.
+const _lineHeaderStickies = new Set();
 let _lineHeaderListening = false;
 let _lineHeaderRaf = 0;
+let _lineHeaderTopObserver = null;
 
-function _lineHeaderScheduleAll() {
+// --line-header-top = the real, rendered height of the sticky top bar
+// (which already includes any iPhone safe-area padding).
+function _lineHeaderUpdateTop() {
+  const bar = document.getElementById("topbar");
+  if (!bar || !document.documentElement) return;
+  document.documentElement.style.setProperty("--line-header-top", bar.getBoundingClientRect().height + "px");
+}
+
+function _lineHeaderRemeasureAll() {
+  _lineHeaderUpdateTop();
+  Array.from(_lineHeaderStickies).forEach((inst) => inst.measure());
+}
+
+function _lineHeaderOnResize() {
   if (_lineHeaderRaf) return;
-  _lineHeaderRaf = requestAnimationFrame(() => {
-    _lineHeaderRaf = 0;
-    Array.from(_lineHeaderFloats).forEach((inst) => inst.update(true));
-  });
+  _lineHeaderRaf = requestAnimationFrame(() => { _lineHeaderRaf = 0; _lineHeaderRemeasureAll(); });
 }
 
 function _lineHeaderListen(on) {
   if (on === _lineHeaderListening) return;
   _lineHeaderListening = on;
-  const fn = _lineHeaderScheduleAll;
   const act = on ? "addEventListener" : "removeEventListener";
-  window[act]("scroll", fn, true); // capture: also catches scrolling inner containers
-  window[act]("resize", fn);
-  window[act]("orientationchange", fn);
+  window[act]("resize", _lineHeaderOnResize);
+  window[act]("orientationchange", _lineHeaderOnResize);
+  if (on) {
+    const bar = document.getElementById("topbar");
+    if (bar && typeof ResizeObserver === "function") {
+      _lineHeaderTopObserver = new ResizeObserver(_lineHeaderUpdateTop);
+      _lineHeaderTopObserver.observe(bar);
+    }
+  } else if (_lineHeaderTopObserver) {
+    try { _lineHeaderTopObserver.disconnect(); } catch (e) { /* ignore */ }
+    _lineHeaderTopObserver = null;
+  }
 }
 
-function attachFloatingLineHeader(container, scroll, table) {
+function attachStickyLineHeader(wrap, scroll, table) {
   const thead = table.querySelector("thead");
-  if (!thead || typeof requestAnimationFrame !== "function") return;
+  if (!thead) return;
 
-  const floatBox = el("div", { class: "line-header-float", "aria-hidden": "true" });
-  const floatTable = el("table", { class: "line-table" });
-  floatBox.appendChild(floatTable);
-  container.appendChild(floatBox);
+  const box = el("div", { class: "line-header-sticky", "aria-hidden": "true" });
+  const copyTable = el("table", { class: "line-table" });
+  box.appendChild(copyTable);
+  wrap.insertBefore(box, scroll);
 
   let everConnected = false;
-  let measuredWidth = -1;
   let ro = null;
-  let shown = false;
 
   function destroy() {
-    _lineHeaderFloats.delete(inst);
+    _lineHeaderStickies.delete(inst);
     if (ro) { try { ro.disconnect(); } catch (e) { /* ignore */ } ro = null; }
-    scroll.removeEventListener("scroll", onInnerScroll);
-    if (floatBox.parentNode) floatBox.parentNode.removeChild(floatBox);
-    if (!_lineHeaderFloats.size) _lineHeaderListen(false);
+    scroll.removeEventListener("scroll", syncX);
+    scroll.style.marginTop = "";
+    wrap.style.paddingTop = "";
+    if (box.parentNode) box.parentNode.removeChild(box);
+    if (!_lineHeaderStickies.size) _lineHeaderListen(false);
   }
 
-  // Copies the real header cells and their rendered widths.
+  // Mirrors the table's own horizontal scroll position.
+  function syncX() {
+    copyTable.style.transform = "translateX(" + (-scroll.scrollLeft) + "px)";
+  }
+  scroll.addEventListener("scroll", syncX, { passive: true });
+
+  // Copies the real header cells with their rendered widths, sizes the
+  // copy exactly like the real header and pulls the table up under it.
   function measure() {
-    floatTable.innerHTML = "";
+    if (!wrap.isConnected) {
+      if (everConnected) destroy();
+      return;
+    }
+    everConnected = true;
+    const headH = thead.getBoundingClientRect().height;
+    if (!(headH > 0)) { // not laid out / hidden
+      box.style.display = "none";
+      scroll.style.marginTop = "";
+      wrap.style.paddingTop = "";
+      return;
+    }
+    copyTable.innerHTML = "";
     const clone = thead.cloneNode(true);
-    floatTable.appendChild(clone);
+    copyTable.appendChild(clone);
     const real = thead.querySelectorAll("th");
     const copy = clone.querySelectorAll("th");
     real.forEach((th, i) => {
@@ -2030,59 +2200,30 @@ function attachFloatingLineHeader(container, scroll, table) {
       if (copy[i]) { copy[i].style.width = w + "px"; copy[i].style.minWidth = w + "px"; copy[i].style.maxWidth = w + "px"; }
     });
     const tw = table.getBoundingClientRect().width;
-    floatTable.style.width = tw + "px";
-    floatTable.style.minWidth = tw + "px";
-    measuredWidth = tw;
-  }
-
-  function syncX() {
-    floatTable.style.transform = "translateX(" + (-scroll.scrollLeft) + "px)";
-  }
-  function onInnerScroll() { syncX(); }
-  scroll.addEventListener("scroll", onInnerScroll, { passive: true });
-
-  function update(fromGlobal) {
-    if (!container.isConnected) {
-      if (everConnected) destroy();
-      return;
-    }
-    everConnected = true;
-    const bar = document.getElementById("topbar");
-    const barBottom = bar ? Math.max(0, bar.getBoundingClientRect().bottom) : 0;
-    const head = thead.getBoundingClientRect();
-    const tbl = table.getBoundingClientRect();
-    const headH = head.height;
-    // Show once the real header has scrolled up under the top bar, while
-    // the bottom of the table is still below it.
-    const want = head.height > 0 && head.top < barBottom && tbl.bottom > barBottom;
-    if (!want) {
-      if (shown) { floatBox.style.display = "none"; shown = false; }
-      return;
-    }
-    if (!shown || Math.abs(tbl.width - measuredWidth) > 0.5) {
-      floatBox.style.display = "block";
-      measure();
-      shown = true;
-    }
-    const box = scroll.getBoundingClientRect();
-    floatBox.style.left = (box.left + scroll.clientLeft) + "px";
-    floatBox.style.width = scroll.clientWidth + "px";
-    floatBox.style.height = headH + "px";
-    // Stops with the table: slides up under the top bar as the end of the table arrives.
-    floatBox.style.top = Math.min(barBottom, tbl.bottom - headH) + "px";
+    copyTable.style.width = tw + "px";
+    copyTable.style.minWidth = tw + "px";
+    const ct = scroll.clientTop, cl = scroll.clientLeft;
+    box.style.display = "block";
+    box.style.height = headH + "px";
+    wrap.style.paddingTop = ct + "px"; // (padding, not margin, so it cannot collapse) puts the copy on the real header, inside the table's border
+    box.style.marginLeft = cl + "px";
+    box.style.width = scroll.clientWidth + "px";
+    scroll.style.marginTop = (-(headH + ct)) + "px"; // the copy takes no extra space
     syncX();
   }
 
-  const inst = { update };
-  _lineHeaderFloats.add(inst);
+  const inst = { measure };
+  _lineHeaderStickies.add(inst);
   _lineHeaderListen(true);
+  _lineHeaderUpdateTop();
   if (typeof ResizeObserver === "function") {
-    ro = new ResizeObserver(() => { measuredWidth = -1; _lineHeaderScheduleAll(); });
+    ro = new ResizeObserver(measure); // table/columns/rows or container width changed
     ro.observe(table);
+    ro.observe(scroll);
   }
-  requestAnimationFrame(() => update(false));
-  // Safety net: a table that never got attached to the page cleans itself up.
-  setTimeout(() => { if (!container.isConnected) destroy(); }, 3000);
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(measure);
+  // A table that never got attached to the page cleans itself up (one-shot).
+  setTimeout(() => { if (!wrap.isConnected) destroy(); }, 3000);
 }
 
 function renderLineItemsTable(job, spec) {
@@ -2184,8 +2325,11 @@ function renderLineItemsTable(job, spec) {
   redrawRows();
 
   scroll.appendChild(table);
-  container.appendChild(scroll);
-  attachFloatingLineHeader(container, scroll, table);
+  // The wrapper contains ONLY the table, so the sticky header ends with it.
+  const stickyWrap = el("div", { class: "line-sticky-wrap" });
+  stickyWrap.appendChild(scroll);
+  container.appendChild(stickyWrap);
+  attachStickyLineHeader(stickyWrap, scroll, table);
 
   const addBar = el("div", { class: "add-row-bar" });
   addBar.appendChild(
