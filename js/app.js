@@ -97,6 +97,8 @@ function makeBlankRow(columns) {
 }
 
 function computeDisplayName(job) {
+  // On-site Project Description / Job Completion Sign-off (js/newforms.js)
+  if ((job.formType === "onsite-description" || job.formType === "signoff") && window.MwtNewForms) return window.MwtNewForms.displayName(job);
   const f = job.fields || {};
   const end = f.contact || f.endUserFirstLast || "";
   const firm = f.designFirm || "";
@@ -544,6 +546,7 @@ function renderSidebar() {
     el("h4", {}, "New Job")
   ]);
   MWT_FORM_SCHEMAS.forEach((schema) => {
+    if (schema.custom) return; // On-site / Sign-off get their own entries below
     const btn = el(
       "button",
       {
@@ -563,6 +566,8 @@ function renderSidebar() {
       onclick: () => { closeSidebarMobile(); goTo({ type: "itineraryHome" }); }
     }, "+ Weekly Itinerary")
   );
+  // On-site Project Description + Job Completion Sign-off (js/newforms.js)
+  if (window.MwtNewForms) window.MwtNewForms.sidebarButtons().forEach((b) => newGroup.appendChild(b));
   nav.appendChild(newGroup);
 
   const dashBtn = el(
@@ -870,6 +875,7 @@ async function renderDashboard() {
   wrap.appendChild(el("h2", {}, "New Job"));
   const tiles = el("div", { class: "dash-grid" });
   MWT_FORM_SCHEMAS.forEach((schema) => {
+    if (schema.custom) return; // On-site / Sign-off tiles are added after the Weekly Itinerary tile
     tiles.appendChild(
       el("button", { class: "dash-tile", onclick: () => goTo({ type: "newJob", formId: schema.id }) }, [
         el("div", { class: "tile-icon" }, "\uD83D\uDCCB"),
@@ -885,6 +891,7 @@ async function renderDashboard() {
   // as a 4th tile in the same grid so it reads as one more dashboard
   // option to installers. Defined in js/itinerary.js.
   tiles.appendChild(renderItineraryDashboardTile());
+  if (window.MwtNewForms) window.MwtNewForms.dashboardTiles().forEach((t) => tiles.appendChild(t));
 
   const recent = state.jobsCache.slice(0, 8);
   wrap.appendChild(
@@ -960,8 +967,8 @@ function buildJobTable(jobs) {
         el("td", {}, fmtTime(j.lastModified)),
         el("td", {}, [
           el("button", { class: "btn btn-ghost", onclick: () => goTo({ type: "editJob", jobId: j.id }) }, "Open"),
-          el("button", { class: "btn btn-ghost", onclick: () => duplicateJob(j.id) }, "Duplicate"),
-          el("button", { class: "btn btn-ghost", onclick: () => deleteJobConfirm(j.id) }, "Delete")
+          j.formType === "signoff" ? null : el("button", { class: "btn btn-ghost", onclick: () => duplicateJob(j.id) }, "Duplicate"),
+          (j.formType === "signoff" && j.signoff && j.signoff.locked) ? null : el("button", { class: "btn btn-ghost", onclick: () => deleteJobConfirm(j.id) }, "Delete")
         ])
       ])
     );
@@ -1029,7 +1036,13 @@ function deleteJobConfirm(id) {
     confirmLabel: "Delete",
     confirmClass: "btn-danger",
     onConfirm: () => confirmDeleteAgain(async () => {
-      await MwtDB.deleteJob(id);
+      try {
+        await MwtDB.deleteJob(id);
+      } catch (err) {
+        // A finalized Sign-off is protected from deletion (js/newforms.js).
+        toast(err && err.name === "LockedDocumentError" ? "A finalized sign-off cannot be deleted." : "This job could not be deleted.", "error");
+        return;
+      }
       await refreshJobsCache();
       toast("Job deleted.");
       if (state.route.type === "editJob" && state.route.jobId === id) {
@@ -1046,6 +1059,8 @@ function deleteJobConfirm(id) {
 // ---------------------------------------------------------------
 
 function renderJobForm(job, schema, opts) {
+  // On-site Project Description / Job Completion Sign-off render themselves (js/newforms.js)
+  if (schema.custom && window.MwtNewForms) return window.MwtNewForms.renderForm(job, schema, opts);
   const wrap = el("div", {});
 
   const header = el("div", { class: "form-header" }, [
@@ -4933,6 +4948,7 @@ async function cleanupOldSubmittedJobs() {
     const now = Date.now();
     for (const job of jobs) {
       if (job.status !== "submitted" || !job.submittedAt) continue;
+      if (job.formType === "signoff") continue; // signed sign-offs are never auto-removed
       const age = now - new Date(job.submittedAt).getTime();
       if (age > cutoffMs) {
         await MwtDB.deleteJob(job.id);
@@ -5206,7 +5222,7 @@ async function renderAdminDashboard() {
         el("td", {}, [
           el("button", { class: "btn btn-ghost", onclick: () => viewSubmittedPdf(r) }, "View PDF"),
           el("button", { class: "btn btn-ghost", onclick: () => downloadAdminPdf("getSubmissionPdf", getAdminToken(), r.submissionId, r.pdfFilename) }, "Download PDF"),
-          el("button", { class: "btn btn-ghost itinerary-admin-delete-btn", onclick: () => confirmDeleteSubmission(r) }, "Delete")
+          String(r.formType) === "Job Completion Sign-off" ? null : el("button", { class: "btn btn-ghost itinerary-admin-delete-btn", onclick: () => confirmDeleteSubmission(r) }, "Delete")
         ])
       ]));
     });
