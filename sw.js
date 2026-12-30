@@ -11,7 +11,7 @@
    the update instead of a stale cached copy.
    ============================================================ */
 
-const CACHE_NAME = "mwt-installer-shell-v44";
+const CACHE_NAME = "mwt-installer-shell-v45";
 
 const CORE_ASSETS = [
   "./",
@@ -24,6 +24,7 @@ const CORE_ASSETS = [
   "./js/pdf.js",
   "./js/app.js",
   "./js/itinerary.js",
+  "./js/newforms.js",
   "./vendor/jspdf.umd.min.js",
   "./vendor/jspdf.plugin.autotable.min.js",
   "./vendor/pdfjs/pdf.min.mjs",
