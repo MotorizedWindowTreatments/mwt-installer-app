@@ -113,10 +113,10 @@ const MWT_MOTORIZATION_CONTROL_DEVICES = {
 // -------------------------------------------------------------------------
 const FORM_BLINDS_SHADES = {
   id: "blinds-shades",
-  label: "Blinds & Shades Order",
-  shortLabel: "Blinds & Shades",
-  pdfTitle: "Blinds & Shades Order Form",
-  mainHeaderTitle: "Blinds & Shades Order",
+  label: "Blinds and Shades Measurements",
+  shortLabel: "Blinds and Shades Measurements",
+  pdfTitle: "Blinds and Shades Measurements",
+  mainHeaderTitle: "Blinds and Shades Measurements",
   sections: [MWT_HEADER_TECH, MWT_INSTALLER_NOTES, MWT_SOLD_TO_BILL_TO, MWT_PROJECT_INFO],
   instructions:
     "PLEASE FILL IN EACH CELL FOR EACH LINE ITEM. PUT A LINE THROUGH ALL CELLS THAT DO NOT APPLY OR WRITE (DNA).",
@@ -158,9 +158,9 @@ const FORM_BLINDS_SHADES = {
 // -------------------------------------------------------------------------
 const FORM_DRAPERY = {
   id: "drapery",
-  label: "Drapery Order",
-  shortLabel: "Drapery",
-  pdfTitle: "Drapery Order Form",
+  label: "Drapery Measurements",
+  shortLabel: "Drapery Measurements",
+  pdfTitle: "Drapery Measurements",
   sections: [MWT_HEADER_TECH, MWT_INSTALLER_NOTES_DRAPERY, MWT_SOLD_TO_BILL_TO, MWT_PROJECT_INFO],
   lineItems: {
     title: "Line Items",
