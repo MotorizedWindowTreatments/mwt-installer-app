@@ -4533,7 +4533,7 @@ function confirmSubmitAfterResendGate(job, schema, designerEmail) {
 
   openModal({
     title: "Submit this project?",
-    body: "You're about to finalize \u201c" + computeDisplayName(job) + "\u201d, generate the PDF, and send it to Matthew, Katie, MWT Measures, and the Designer on this job. You can still reopen and correct it after submitting if needed.",
+    body: "You're about to finalize \u201c" + computeDisplayName(job) + "\u201d, generate the PDF, and send it by email. Recipients include Katie, MWT Measures, and the Designer on this job. You can still reopen and correct it after submitting if needed.",
     confirmLabel: "Submit & Send",
     confirmClass: "btn-primary",
     onConfirm: () => doSubmit(job, schema)
