@@ -96,6 +96,67 @@ function makeBlankRow(columns) {
   return row;
 }
 
+// v46: Recent Jobs folders - exact names, in this order, keyed by the existing
+// form identifiers. Jobs of any other type (e.g. Service / Retrofit / Cut-Down
+// Request, or unknown types) are not in a folder and stay in the general list.
+const MWT_RECENT_FOLDERS = [
+  { id: "blinds-shades", label: "Blinds and Shades Measurements" },
+  { id: "drapery", label: "Drapery Measurements" },
+  { id: "onsite-description", label: "On-Site Project Descriptions" },
+  { id: "signoff", label: "Job Sign-Offs" }
+];
+
+// v46: the two measurement forms were renamed. Submissions stored on the
+// server before the rename carry the old label in their formType column;
+// show them under the new name (the stored record itself is never changed).
+const MWT_LEGACY_FORM_LABELS = {
+  "Blinds & Shades Order": "Blinds and Shades Measurements",
+  "Blinds & Shades Order Form": "Blinds and Shades Measurements",
+  "Drapery Order": "Drapery Measurements",
+  "Drapery Order Form": "Drapery Measurements"
+};
+function mwtFormTypeDisplay(v) {
+  const key = String(v === null || v === undefined ? "" : v);
+  return Object.prototype.hasOwnProperty.call(MWT_LEGACY_FORM_LABELS, key) ? MWT_LEGACY_FORM_LABELS[key] : v;
+}
+
+// Admin only. The existing listSubmissions endpoint filters by the exact
+// stored label BEFORE sorting and paging. Each renamed type therefore has
+// separate sorted result sets. Read the prefixes needed for the requested
+// page, combine by date, then paginate once. No submission is rewritten.
+async function mwtListByForm(query, options) {
+  const request = (body) => postToBackendWithRetry(body, options);
+  const former = Object.keys(MWT_LEGACY_FORM_LABELS).filter(k => MWT_LEGACY_FORM_LABELS[k] === query.formType);
+  if (!former.length) return request(query);
+
+  const first = (query.page - 1) * query.pageSize;
+  const end = first + query.pageSize;
+  const pageSize = Math.min(50, end);
+  const groups = await Promise.all([query.formType, ...former].map(async formType => {
+    const rows = [];
+    let total = 0;
+    for (let page = 1; ; page++) {
+      const part = await request({ ...query, formType, page, pageSize });
+      if (!part || !part.success) return { errorResponse: part || {success:false} };
+      total = Number(part.total);
+      if (!Array.isArray(part.rows) || !Number.isSafeInteger(total) || total < 0 ||
+          (!part.rows.length && rows.length < Math.min(total, end))) {
+        return { errorResponse: {success:false, error:"Could not load the complete results. Please try again."} };
+      }
+      rows.push(...part.rows);
+      if (rows.length >= Math.min(total, end)) return { rows, total };
+    }
+  }));
+  const failed = groups.find(g => g.errorResponse);
+  if (failed) return failed.errorResponse;
+  const merged = groups.flatMap(g => g.rows);
+  const time = r => new Date(r.timestamp).getTime() || 0;
+  merged.sort((a, b) => time(b) - time(a));
+  return { success: true, rows: merged.slice(first, end), total: groups.reduce((sum, g) => sum + g.total, 0),
+    page: query.page, pageSize: query.pageSize };
+}
+
+
 function computeDisplayName(job) {
   // On-site Project Description / Job Completion Sign-off (js/newforms.js)
   if ((job.formType === "onsite-description" || job.formType === "signoff") && window.MwtNewForms) return window.MwtNewForms.displayName(job);
@@ -572,7 +633,7 @@ function renderSidebar() {
 
   const dashBtn = el(
     "button",
-    { class: "nav-item" + (state.route.type === "dashboard" ? " active" : ""), onclick: () => { closeSidebarMobile(); goTo({ type: "dashboard" }); } },
+    { class: "nav-item" + (state.route.type === "dashboard" ? " active" : ""), onclick: () => { closeSidebarMobile(); state.recentFolder = null; goTo({ type: "dashboard" }); } },
     "\u2302 Dashboard"
   );
   const savedGroup = el("div", { class: "nav-group" }, [
@@ -901,6 +962,39 @@ async function renderDashboard() {
     ])
   );
 
+  // v46: four automatic folders. Purely a view over the existing jobs list
+  // (classified by the stored formType) - nothing is moved or rewritten.
+  const folder = MWT_RECENT_FOLDERS.find((f) => f.id === state.recentFolder);
+  if (folder) {
+    const inFolder = state.jobsCache.filter((j) => j.formType === folder.id); // jobsCache is newest-first
+    wrap.appendChild(el("div", { class: "recent-folder-head" }, [
+      el("button", { class: "btn btn-outline", onclick: () => { state.recentFolder = null; render(); } }, "\u2190 All Recent Jobs"),
+      el("h3", {}, "\uD83D\uDCC2 " + folder.label + " (" + inFolder.length + ")")
+    ]));
+    if (inFolder.length === 0) {
+      wrap.appendChild(el("div", { class: "empty-state" }, [
+        el("div", { class: "big" }, "\uD83D\uDCC1"),
+        el("div", {}, "No " + folder.label + " saved on this device yet.")
+      ]));
+    } else {
+      wrap.appendChild(buildJobTable(inFolder));
+    }
+    return wrap;
+  }
+  const folderGrid = el("div", { class: "recent-folders" });
+  MWT_RECENT_FOLDERS.forEach((f) => {
+    const count = state.jobsCache.filter((j) => j.formType === f.id).length;
+    folderGrid.appendChild(el("button", {
+      class: "recent-folder", type: "button", "aria-label": f.label + ", " + count + " jobs",
+      onclick: () => { state.recentFolder = f.id; render(); }
+    }, [
+      el("span", { class: "recent-folder-icon" }, "\uD83D\uDCC1"),
+      el("span", { class: "recent-folder-name" }, f.label),
+      el("span", { class: "recent-folder-count" }, String(count))
+    ]));
+  });
+  wrap.appendChild(folderGrid);
+
   if (recent.length === 0) {
     wrap.appendChild(el("div", { class: "empty-state" }, [
       el("div", { class: "big" }, "\uD83D\uDDC2\uFE0F"),
@@ -1059,6 +1153,14 @@ function deleteJobConfirm(id) {
 // ---------------------------------------------------------------
 
 function renderJobForm(job, schema, opts) {
+  // A saved job whose form type this version does not recognize: keep it safe and
+  // readable-by-list, and explain instead of failing with a blank screen.
+  if (!schema) {
+    return el("div", { class: "empty-state" }, [
+      el("div", { class: "big" }, "\uD83D\uDCC1"),
+      el("div", {}, "This saved job uses a form type that this version of the app does not recognize. Its data has not been changed or removed.")
+    ]);
+  }
   // On-site Project Description / Job Completion Sign-off render themselves (js/newforms.js)
   if (schema.custom && window.MwtNewForms) return window.MwtNewForms.renderForm(job, schema, opts);
   const wrap = el("div", {});
@@ -1264,6 +1366,50 @@ function saveDesignerEmailFromJob(job) {
   } catch (err) { /* storage unavailable/full - history simply isn't kept */ }
 }
 
+// v46 - "Send This Report To" (On-site / Sign-off): remember the valid primary
+// and additional addresses after an explicit save or a confirmed submission
+// (never per keystroke). Shares the Designer Email history and its x-removal
+// list. A removed address only comes back when it was typed into this job
+// after the job was opened - not merely because an older job containing it
+// was saved or resent. Never throws.
+const _reportEmailState = new Map(); // jobId -> Set of lowercased addresses already present when opened/last remembered
+function reportEmailsBaseline(job) {
+  try {
+    const set = new Set();
+    [getDesignerEmail(job)].concat(Array.isArray(job.additionalEmails) ? job.additionalEmails : []).forEach((v) => {
+      const e = String(v || "").trim().toLowerCase();
+      if (e) set.add(e);
+    });
+    _reportEmailState.set(job.id, set);
+  } catch (err) { /* ignore */ }
+}
+function rememberReportEmailsFromJob(job) {
+  try {
+    const st = _reportEmailState.get(job.id) || new Set();
+    _reportEmailState.set(job.id, st);
+    const all = [getDesignerEmail(job)].concat(Array.isArray(job.additionalEmails) ? job.additionalEmails : []);
+    const seen = new Set();
+    all.forEach((v) => {
+      const e = String(v || "").trim();
+      if (!e || !isValidEmailFormat(e)) return;
+      const lower = e.toLowerCase();
+      if (seen.has(lower)) return;
+      seen.add(lower);
+      const newlyEntered = !st.has(lower);
+      st.add(lower);
+      const sup = designerEmailSuppressedRead();
+      if (sup.has(lower)) {
+        if (!newlyEntered) return;
+        sup.delete(lower);
+        designerEmailSuppressedWrite(sup);
+      }
+      const list = designerEmailHistoryRead().filter((x) => x.toLowerCase() !== lower);
+      list.unshift(e);
+      window.localStorage.setItem(MWT_DESIGNER_EMAIL_HISTORY_KEY, JSON.stringify(list));
+    });
+  } catch (err) { /* storage unavailable/full - history simply isn't kept */ }
+}
+
 let _designerEmailAcActive = null; // the one open dropdown, if any
 
 // The small "x" shown on every saved suggestion row. It only forgets that
@@ -1275,7 +1421,7 @@ function makeSuggestionRemoveButton(label, onRemove) {
   return rm;
 }
 
-function attachDesignerEmailAutocomplete(block, input, fieldId, job, profileCtx, withEmails) {
+function attachDesignerEmailAutocomplete(block, input, fieldId, job, profileCtx, withEmails, setValue) {
   if (!input) return;
   input.setAttribute("autocomplete", "off");
   block.classList.add("ac-host");
@@ -1296,7 +1442,8 @@ function attachDesignerEmailAutocomplete(block, input, fieldId, job, profileCtx,
   }
   function pick(email) {
     input.value = email;
-    job.fields[fieldId] = email; // ONLY this input
+    if (setValue) setValue(email); // v46: an "additional email" field - only that one entry
+    else job.fields[fieldId] = email; // ONLY this input
     scheduleAutosave();
     close();
     try { input.blur(); } catch (e) { /* ignore */ }
@@ -1964,7 +2111,7 @@ function attachProductNameAutocomplete(input, row, colId) {
 // itself (job.additionalEmails, an array of strings) so they save and
 // reopen with the draft. They are deliberately NOT added to any
 // autocomplete history, and are never printed in the PDF.
-function attachAdditionalEmails(block, job) {
+function attachAdditionalEmails(block, job, opts) {
   if (!Array.isArray(job.additionalEmails)) job.additionalEmails = job.additionalEmails ? [String(job.additionalEmails)] : [];
   const wrap = el("div", { class: "extra-emails" });
   const rowsBox = el("div", {});
@@ -1989,7 +2136,15 @@ function attachAdditionalEmails(block, job) {
         title: "Remove this email",
         onclick: () => { job.additionalEmails.splice(i, 1); scheduleAutosave(); draw(false); }
       }, "Remove");
-      rowsBox.appendChild(el("div", { class: "extra-email-row" }, [input, rm]));
+      const rowEl = el("div", { class: "extra-email-row" }, [input, rm]);
+      rowsBox.appendChild(rowEl);
+      // v46: only the "Send This Report To" sections (On-site / Sign-off) opt in to
+      // remembered suggestions for the extra recipients; the measurement forms
+      // keep their existing behavior.
+      if (opts && opts.memory) {
+        const idx = i;
+        attachDesignerEmailAutocomplete(rowEl, input, null, job, null, true, (v) => { job.additionalEmails[idx] = v; });
+      }
       if (focusLast && i === job.additionalEmails.length - 1) setTimeout(() => { try { input.focus(); } catch (e) { /* ignore */ } }, 0);
     });
   }
@@ -2272,7 +2427,7 @@ function renderLineItemsTable(job, spec) {
       const tr = el("tr", {});
       tr.appendChild(el("td", { class: "rownum" }, String(idx + 1)));
       spec.columns.forEach((c) => {
-        const td = el("td", {});
+        const td = el("td", c.id === "qty" ? { class: "qty-col" } : {});
         if (c.type === "select") {
           const select = el("select", {
             onchange: (e) => { row[c.id] = e.target.value; scheduleAutosave(); }
@@ -5117,7 +5272,7 @@ async function renderAdminDashboard() {
       // call site.
       let payload;
       try {
-        payload = await postToBackendWithRetry(bodyObj, { maxAttempts: 2, timeoutMs: 60000 });
+        payload = await mwtListByForm(bodyObj, { maxAttempts: 2, timeoutMs: 60000 });
       } catch (err) {
         resultsBox.innerHTML = "";
         resultsBox.appendChild(el("div", { class: "needs-review-banner" },
@@ -5217,7 +5372,7 @@ async function renderAdminDashboard() {
         el("td", {}, displayValue(r.designFirm)),
         el("td", {}, displayValue(r.sidemark)),
         el("td", {}, displayValue(r.projectNumber)),
-        el("td", {}, displayValue(r.formType)),
+        el("td", {}, displayValue(mwtFormTypeDisplay(r.formType))),
         el("td", {}, displayValue(r.designerEmail)),
         el("td", {}, [
           el("button", { class: "btn btn-ghost", onclick: () => viewSubmittedPdf(r) }, "View PDF"),
