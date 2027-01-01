@@ -1410,3 +1410,70 @@ body.pdf-viewer-open {
   .nf-shutter-row .nf-cell { max-width: none; }
   .nf-ro-label { flex-basis: 100%; }
 }
+
+/* ============================================================
+   v46 - Matthew's meeting changes (additive overrides only)
+   ============================================================ */
+
+/* Slightly darker field borders (inputs, selects, measurement cells,
+   selection squares, form boxes) so individual fields are easier to see. */
+:root { --mwt-field-border: #9aa3b2; }
+.field input[type="text"], .field input[type="email"], .field input[type="date"],
+.field input[type="number"], .field input[type="tel"], .field select, .field textarea,
+.nf-cell input, .nf-cell select, .nf-shutter-row input, .nf-form select, .nf-form textarea {
+  border-color: var(--mwt-field-border);
+}
+.line-table td { border-bottom-color: var(--mwt-field-border); }
+.line-table td select { border-color: var(--mwt-field-border); }
+.line-table td input { border-color: #c4cad4; }
+.line-table td input:focus { border-color: var(--mwt-red); }
+.checkbox-pill { border-color: var(--mwt-field-border); }
+.nf-rows, .nf-shutters, .nf-ro-box, .nf-calc-item, .nf-statement { border-color: var(--mwt-field-border); }
+.nf-row { border-bottom-color: #c4cad4; }
+
+/* Blinds and Shades Measurements: Qty numbers centred in their cells */
+.line-table td.qty-col { vertical-align: middle; }
+.line-table td.qty-col input { text-align: center; padding-left: 4px; padding-right: 4px; }
+
+/* Recent Jobs folders */
+.recent-folders { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin: 10px 0 18px; }
+.recent-folder {
+  display: flex; align-items: center; gap: 10px; min-height: 56px; padding: 10px 14px;
+  background: #fff; border: 1px solid var(--mwt-field-border); border-radius: 12px; cursor: pointer; text-align: left;
+  font: inherit; color: var(--mwt-text);
+}
+.recent-folder:hover, .recent-folder:focus-visible { border-color: var(--mwt-red); outline: none; }
+.recent-folder-icon { font-size: 22px; }
+.recent-folder-name { flex: 1; font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+.recent-folder-count { background: var(--mwt-navy); color: #fff; border-radius: 999px; padding: 2px 10px; font-size: 13px; font-weight: 700; }
+.recent-folder-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 6px 0 12px; }
+.recent-folder-head h3 { margin: 0; }
+
+/* On-site: Type of Project (tap-to-check squares) */
+.nf-typegrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; }
+.nf-typerow { display: flex; align-items: center; gap: 10px; border: 1px solid var(--mwt-field-border); border-radius: 8px; padding: 8px 10px; background: #fff; }
+.nf-check {
+  flex: 0 0 40px; width: 40px; height: 40px; padding: 0; display: flex; align-items: center; justify-content: center;
+  border: 2px solid var(--mwt-navy); border-radius: 6px; background: #fff; color: var(--mwt-navy); font-size: 26px; line-height: 1; cursor: pointer;
+}
+.nf-check[aria-checked="true"] { background: #eef1fb; }
+.nf-typerow .nf-type-label { flex: 1 1 auto; min-width: 0; font-size: 14px; overflow-wrap: anywhere; }
+.nf-typerow input.nf-type-num { flex: 0 0 96px; width: 96px; min-width: 0; text-align: center; }
+
+/* On-site: simplified Shutters */
+.nf-shut-main { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+.nf-shut-main .nf-calc-item { margin: 0; }
+.nf-shut-main .nf-calc-value { margin: 2px 0 0; }
+.nf-calc-toggle { margin-top: 10px; }
+.nf-calc-panel { margin-top: 10px; border-top: 1px dashed var(--mwt-field-border); padding-top: 8px; }
+
+/* Job Completion Sign-off: date / installer name alignment */
+.nf-form .field { min-width: 0; }
+.nf-form .field-grid { grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); }
+.nf-form input[type="date"] {
+  -webkit-appearance: none; appearance: none; display: block; width: 100%; max-width: 100%; min-width: 0;
+  box-sizing: border-box; text-align: center; text-align-last: center; line-height: normal;
+}
+.nf-form input[type="date"]::-webkit-date-and-time-value { text-align: center; margin: 0 auto; min-height: 1.4em; }
+.nf-form .field input[type="text"] { min-width: 0; text-overflow: ellipsis; }
+.nf-form .nf-ro-value { overflow-wrap: anywhere; }
