@@ -1436,7 +1436,7 @@ body.pdf-viewer-open {
 .line-table td.qty-col input { text-align: center; padding-left: 4px; padding-right: 4px; }
 
 /* Recent Jobs folders */
-.recent-folders { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin: 10px 0 18px; }
+.recent-folders { display: grid; grid-auto-rows: max-content; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin: 10px 0 18px; }
 .recent-folder {
   display: flex; align-items: center; gap: 10px; min-height: 56px; padding: 10px 14px;
   background: #fff; border: 1px solid var(--mwt-field-border); border-radius: 12px; cursor: pointer; text-align: left;
