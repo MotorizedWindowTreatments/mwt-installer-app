@@ -1276,8 +1276,8 @@ function confirmSubmitItinerary(itinerary) {
   openModal({
     title: isResubmission ? "Resubmit this weekly itinerary?" : "Submit this weekly itinerary?",
     body: isResubmission
-      ? "You're about to send a corrected version of \u201c" + itineraryDisplayName(itinerary) + "\u201d. The PDF will be regenerated and sent to Matthew."
-      : "You're about to finalize \u201c" + itineraryDisplayName(itinerary) + "\u201d, generate the PDF, and send it to Matthew.",
+      ? "You're about to send a corrected version of \u201c" + itineraryDisplayName(itinerary) + "\u201d. The PDF will be regenerated and sent by email."
+      : "You're about to finalize \u201c" + itineraryDisplayName(itinerary) + "\u201d, generate the PDF, and send it by email.",
     confirmLabel: isResubmission ? "Resubmit & Send" : "Submit & Send",
     confirmClass: "btn-primary",
     onConfirm: () => doSubmitItinerary(itinerary)
