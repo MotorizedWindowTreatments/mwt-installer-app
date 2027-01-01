@@ -213,6 +213,24 @@ const NF_ADDITIONAL_ROWS = [
   { id: "concrete", label: "Concrete or Steel Beam Installation (Per Treatment)" }
 ];
 
+// A selection is stored exactly as before in fields[typeId] (legacy jobs hold a
+// typed "X" there, or a number / service time). The tap-to-check square keeps
+// its own flag in fields[typeId + "_chk"]; a legacy single-character X mark is
+// DISPLAYED as a checkmark and is never rewritten or deleted by opening a job.
+function nfIsMark(v) {
+  const t = String(v === undefined || v === null ? "" : v).trim();
+  return t.length === 1 && /[xX\u00d7\u2715\u2716\u2717\u2718\u2713\u2714]/.test(t);
+}
+function nfTypeChecked(f, id) {
+  if (f[id + "_chk"] === true) return true;
+  if (f[id + "_chk"] === false) return false;
+  return nfIsMark(f[id]);
+}
+function nfTypeNumber(f, id) {
+  const v = f[id];
+  return nfIsMark(v) || v === undefined || v === null ? "" : String(v);
+}
+
 const NF_PROJECT_TYPES = [
   { id: "typeMeasure", label: "Measure" },
   { id: "typeInstall", label: "Installation" },
@@ -278,6 +296,7 @@ function nfCell(caption, input) {
 
 function nfRenderOnsiteForm(job, schema) {
   nfEnsureOnsite(job);
+  reportEmailsBaseline(job);
   const wrap = el("div", { class: "nf-form" });
   wrap.appendChild(el("div", { class: "form-header" }, [el("h2", {}, MWT_ONSITE_LABEL)]));
   const body = el("div", { class: "form-body" });
@@ -306,9 +325,32 @@ function nfRenderOnsiteForm(job, schema) {
   // --- Type of project
   body.appendChild(nfSection("Type of Project"));
   body.appendChild(el("div", { class: "help-text", style: "margin:-6px 0 10px;" },
-    "Place an \"X\" or type a number next to the type of project for this report sheet."));
-  const typeGrid = el("div", { class: "field-grid" });
-  NF_PROJECT_TYPES.forEach((t) => typeGrid.appendChild(nfLabeled(t.label, nfTextInput(job, t.id))));
+    "Tap the square to check or uncheck the type of project for this report sheet. Where it applies, you can also type a number or the amount of service time."));
+  const typeGrid = el("div", { class: "nf-typegrid" });
+  NF_PROJECT_TYPES.forEach((t) => {
+    const chkBtn = el("button", {
+      type: "button", class: "nf-check", role: "checkbox", "aria-label": t.label,
+      "aria-checked": nfTypeChecked(job.fields, t.id) ? "true" : "false"
+    }, nfTypeChecked(job.fields, t.id) ? "\u2713" : "");
+    chkBtn.addEventListener("click", () => {
+      const now = !nfTypeChecked(job.fields, t.id);
+      job.fields[t.id + "_chk"] = now;
+      chkBtn.setAttribute("aria-checked", now ? "true" : "false");
+      chkBtn.textContent = now ? "\u2713" : "";
+      scheduleAutosave();
+    });
+    const num = el("input", {
+      type: "text", class: "nf-type-num", value: nfTypeNumber(job.fields, t.id), autocomplete: "off",
+      "aria-label": t.label + " - number or time", placeholder: "# / time",
+      oninput: (e) => {
+        // typing over a legacy X must not lose the selection it represented
+        if (nfIsMark(job.fields[t.id]) && job.fields[t.id + "_chk"] === undefined) job.fields[t.id + "_chk"] = true;
+        job.fields[t.id] = e.target.value;
+        scheduleAutosave();
+      }
+    });
+    typeGrid.appendChild(el("div", { class: "nf-typerow" }, [chkBtn, el("div", { class: "nf-type-label" }, t.label), num]));
+  });
   body.appendChild(typeGrid);
 
   body.appendChild(el("div", { class: "nf-workbar" }, [
@@ -389,14 +431,14 @@ function nfRenderOnsiteForm(job, schema) {
   }, job.fields.notes || ""), "full"));
 
   // --- Email delivery (same components as the measurement forms)
-  body.appendChild(nfSection("Email Delivery"));
+  body.appendChild(nfSection("Send This Report To"));
   body.appendChild(el("div", { class: "help-text", style: "margin:-6px 0 10px;" },
     "This report is always sent to Matthew Kandl. Add the designer's email and/or other recipients if they should receive a copy."));
   const emailGrid = el("div", { class: "field-grid" });
   const emailBlock = fieldBlock({ id: "designerEmail", label: "Designer Email", type: "email" }, job.fields.designerEmail || "", (v) => { job.fields.designerEmail = v; scheduleAutosave(); });
   emailGrid.appendChild(emailBlock);
   attachDesignerEmailAutocomplete(emailBlock, emailBlock.querySelector("input"), "designerEmail", job, null, true);
-  attachAdditionalEmails(emailBlock, job);
+  attachAdditionalEmails(emailBlock, job, { memory: true });
   body.appendChild(emailGrid);
 
   // --- Action bar
@@ -408,55 +450,49 @@ function nfRenderOnsiteForm(job, schema) {
 function nfRenderShutterBlock(job) {
   const box = el("div", { class: "nf-shutters" });
   box.appendChild(el("div", { class: "nf-row-label", style: "margin-bottom:8px;" }, "Real Wood / Composite / Vinyl Shutters"));
-  box.appendChild(el("div", { class: "help-text", style: "margin-bottom:8px;" },
-    "Enter each different size on its own row and the number of identical units in Qty. Widths and heights are in inches - fractions and decimals are fine (42 1/2, 42-1/2, 42\u00bd or 42.5). What you type is never changed."));
 
-  const rowsBox = el("div", { class: "nf-shutter-rows" });
-  const totalsBox = el("div", { class: "nf-calc" });
+  // Main section: only the three automatically calculated results.
+  const mainBox = el("div", { class: "nf-shut-main" });
   const warnBox = el("div", { class: "nf-calc-warn", role: "status" });
+  const item = (label, key, cls) => {
+    const v = el("div", { class: "nf-calc-value", "data-nf": key }, "\u2014");
+    mainBox.appendChild(el("div", { class: "nf-calc-item" }, [el("div", { class: "nf-calc-label" + (cls ? " " + cls : "") }, label), v]));
+    return v;
+  };
+  const unitsEl = item("Total Units", "units");
+  const instEl = item("Installer Square Foot", "installer", "nf-installer");
+  const desEl = item("Designer Square Foot", "designer", "nf-designer");
 
-  function readoutText(r) {
-    if (r.status === "ok") return { inst: nfFmt2(r.installer), des: String(r.designer), cls: "" };
-    if (r.status === "empty") return { inst: "\u2014", des: "\u2014", cls: "" };
-    const msg = (r.problems || []).map((p) => (p.kind === "missing" ? "Enter " : "Check ") + (p.field === "quantity" ? "whole-number quantity (1 or more)" : p.field)).join("; ");
-    return { inst: "\u2014", des: "\u2014", cls: "nf-bad", msg };
-  }
+  // Compact, collapsed calculator holding the width / height / quantity rows.
+  const panel = el("div", { class: "nf-calc-panel", style: "display:none;" });
+  const rowsBox = el("div", { class: "nf-shutter-rows" });
+  const toggle = el("button", {
+    type: "button", class: "btn btn-outline nf-calc-toggle", "aria-expanded": "false"
+  }, "Calculate from Measurements");
+  toggle.addEventListener("click", () => {
+    const open = panel.style.display === "none";
+    panel.style.display = open ? "" : "none";
+    toggle.setAttribute("aria-expanded", open ? "true" : "false");
+  });
 
   function refreshCalcs() {
     const totals = nfComputeShutterTotals(job.onsite.shutters);
-    // per-row read-outs
+    const have = totals.okRows > 0;
+    unitsEl.textContent = have ? String(totals.units) : "\u2014";
+    instEl.textContent = have ? nfFmt2(totals.installer) : "\u2014";
+    desEl.textContent = have ? String(totals.designer) : "\u2014";
     Array.from(rowsBox.children).forEach((rowEl, i) => {
       const row = job.onsite.shutters[i];
       if (!row) return;
-      const t = readoutText(nfComputeShutterRow(row));
-      rowEl.querySelector(".nf-ro-inst").textContent = t.inst;
-      rowEl.querySelector(".nf-ro-des").textContent = t.des;
-      const msg = rowEl.querySelector(".nf-row-msg");
-      msg.textContent = t.msg || "";
-      rowEl.classList.toggle("nf-row-bad", !!t.msg);
+      const r = nfComputeShutterRow(row);
+      const msg = (r.problems || []).map((pr) => (pr.kind === "missing" ? "Enter " : "Check ") + (pr.field === "quantity" ? "whole-number quantity (1 or more)" : pr.field)).join("; ");
+      const m = rowEl.querySelector(".nf-row-msg");
+      if (m) m.textContent = msg;
+      rowEl.classList.toggle("nf-row-bad", !!msg);
     });
-    // totals
-    const have = totals.okRows > 0;
-    totalsBox.innerHTML = "";
-    totalsBox.appendChild(el("div", { class: "nf-calc-item" }, [
-      el("div", { class: "nf-calc-label" }, "No. of Units"),
-      el("div", { class: "nf-calc-value", "data-nf": "units" }, have ? String(totals.units) : "\u2014")
-    ]));
-    totalsBox.appendChild(el("div", { class: "nf-calc-item" }, [
-      el("div", { class: "nf-calc-label nf-installer" }, "INSTALLER Sq. Ft. Installed"),
-      el("div", { class: "nf-calc-value", "data-nf": "installer" }, have ? nfFmt2(totals.installer) : "\u2014"),
-      el("div", { class: "nf-example" }, NF_INSTALLER_EXAMPLE),
-      el("div", { class: "nf-how" }, NF_INSTALLER_HOW)
-    ]));
-    totalsBox.appendChild(el("div", { class: "nf-calc-item" }, [
-      el("div", { class: "nf-calc-label nf-designer" }, "DESIGNER Sq. Ft. Installed"),
-      el("div", { class: "nf-calc-value", "data-nf": "designer" }, have ? String(totals.designer) : "\u2014"),
-      el("div", { class: "nf-example" }, NF_DESIGNER_EXAMPLE),
-      el("div", { class: "nf-how" }, NF_DESIGNER_HOW)
-    ]));
     warnBox.textContent = totals.badRows
-      ? "Totals are not final: " + nfShutterIssues(job.onsite.shutters).join(" \u2022 ") + ". These rows are left out of the totals, and the form cannot be submitted until they are fixed."
-      : (have ? "" : "Totals appear here once at least one row has a width, height and quantity.");
+      ? "Not final - " + nfShutterIssues(job.onsite.shutters).join(" \u2022 ") + ". Rows with problems are left out of these totals, and the form cannot be submitted until they are fixed."
+      : "";
   }
 
   function drawRows() {
@@ -467,20 +503,17 @@ function nfRenderShutterBlock(job) {
         "aria-label": "Shutter " + (i + 1) + " " + cap,
         oninput: (e) => { row[key] = e.target.value; refreshCalcs(); scheduleAutosave(); }
       }, extra || {}));
-      const rowEl = el("div", { class: "nf-shutter-row" }, [
+      rowsBox.appendChild(el("div", { class: "nf-shutter-row" }, [
         el("div", { class: "nf-shutter-num" }, String(i + 1)),
         nfCell("Width (in)", mk("w", "width in inches", { placeholder: "e.g. 42 1/2" })),
         nfCell("Height (in)", mk("h", "height in inches", { placeholder: "e.g. 58" })),
         nfCell("Qty", mk("q", "quantity", { inputmode: "numeric", pattern: "[0-9]*" })),
-        el("div", { class: "nf-cell nf-ro" }, [el("span", { class: "nf-cap" }, "Installer Sq. Ft."), el("div", { class: "nf-ro-val nf-ro-inst" }, "\u2014")]),
-        el("div", { class: "nf-cell nf-ro" }, [el("span", { class: "nf-cap" }, "Designer Sq. Ft."), el("div", { class: "nf-ro-val nf-ro-des" }, "\u2014")]),
         el("button", {
           type: "button", class: "remove-row-btn", title: "Remove this shutter row", "aria-label": "Remove shutter row " + (i + 1),
           onclick: () => { job.onsite.shutters.splice(i, 1); drawRows(); refreshCalcs(); scheduleAutosave(); }
         }, "\u2715"),
         el("div", { class: "nf-row-msg" })
-      ]);
-      rowsBox.appendChild(rowEl);
+      ]));
     });
     if (!job.onsite.shutters.length) rowsBox.appendChild(el("div", { class: "help-text" }, "No shutter rows yet - tap \"+ Add Shutter\"."));
   }
@@ -490,10 +523,15 @@ function nfRenderShutterBlock(job) {
     onclick: () => { job.onsite.shutters.push(nfNewShutterRow()); drawRows(); refreshCalcs(); scheduleAutosave(); }
   }, "+ Add Shutter");
 
-  box.appendChild(rowsBox);
-  box.appendChild(addBtn);
+  panel.appendChild(el("div", { class: "help-text", style: "margin-bottom:6px;" },
+    "Widths and heights are in inches (fractions and decimals are fine). The three totals above update automatically."));
+  panel.appendChild(rowsBox);
+  panel.appendChild(addBtn);
+
+  box.appendChild(mainBox);
   box.appendChild(warnBox);
-  box.appendChild(totalsBox);
+  box.appendChild(toggle);
+  box.appendChild(panel);
   drawRows();
   refreshCalcs();
   return box;
@@ -526,21 +564,46 @@ function nfPdfStart(title, rightLines) {
   return ctx;
 }
 
+// v46: vector checkbox (no font glyph, so it can never render as an empty
+// square or a wrong character).
+function nfDrawCheckBox(doc, x, y, size, checked) {
+  doc.setDrawColor(22, 35, 63);
+  doc.setLineWidth(0.9);
+  doc.rect(x, y, size, size);
+  if (checked) {
+    doc.setLineWidth(1.7);
+    if (doc.setLineCap) doc.setLineCap("round");
+    if (doc.setLineJoin) doc.setLineJoin("round");
+    doc.line(x + size * 0.2, y + size * 0.55, x + size * 0.42, y + size * 0.78);
+    doc.line(x + size * 0.42, y + size * 0.78, x + size * 0.82, y + size * 0.22);
+    if (doc.setLineCap) doc.setLineCap("butt");
+    if (doc.setLineJoin) doc.setLineJoin("miter");
+  }
+  doc.setLineWidth(0.2);
+  doc.setDrawColor(0);
+}
+
+// Sub-heading that is kept together with the start of its table.
+function nfPdfHeading(ctx, text, minH) {
+  nfPdfEnsure(ctx, minH || 58);
+  nfPdfParagraph(ctx, text, { style: "bold", size: 10.5, after: 1 });
+}
+
 function nfPdfEnsure(ctx, h) {
   if (ctx.y + h > ctx.pageHeight - 50) { ctx.doc.addPage(); ctx.y = 40; }
 }
 
 function nfPdfSection(ctx, title) {
-  nfPdfEnsure(ctx, 60); // keep a heading together with the start of its content
+  nfPdfEnsure(ctx, 64); // keep a heading together with the start of its content
   const { doc, marginX, pageWidth } = ctx;
   doc.setFillColor(22, 35, 63);
-  doc.rect(marginX, ctx.y, pageWidth - marginX * 2, 18, "F");
+  doc.rect(marginX, ctx.y, pageWidth - marginX * 2, 16, "F");
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
-  doc.setFontSize(10.5);
-  doc.text(title.toUpperCase(), marginX + 6, ctx.y + 13);
+  doc.setFontSize(10);
+  doc.text(title.toUpperCase(), marginX + 6, ctx.y + 11.5);
   doc.setTextColor(0, 0, 0);
-  ctx.y += 26;
+  ctx.y += 21;
 }
 
 function nfPdfTable(ctx, opts) {
@@ -548,11 +611,11 @@ function nfPdfTable(ctx, opts) {
   doc.autoTable(Object.assign({
     startY: ctx.y,
     margin: { left: marginX, right: marginX },
-    styles: { fontSize: 9, cellPadding: 4, overflow: "linebreak", valign: "middle" },
-    headStyles: { fillColor: [192, 57, 43], textColor: 255, fontSize: 9 },
+    styles: { fontSize: 8.8, cellPadding: 2.6, overflow: "linebreak", valign: "middle", lineColor: [120, 128, 142], lineWidth: 0.5 },
+    headStyles: { fillColor: [192, 57, 43], textColor: 255, fontSize: 8.8 },
     theme: "grid"
   }, opts));
-  ctx.y = doc.lastAutoTable.finalY + 10;
+  ctx.y = doc.lastAutoTable.finalY + (opts.gapAfter === undefined ? 6 : opts.gapAfter);
 }
 
 function nfPdfParagraph(ctx, text, opts) {
@@ -605,12 +668,12 @@ function nfBuildOnsitePdfBlob(job, opts) {
   const { doc, marginX, pageWidth } = ctx;
 
   doc.setFont("helvetica", "bold");
-  doc.setFontSize(14);
-  doc.text(MWT_ONSITE_LABEL, marginX, ctx.y);
+  doc.setFontSize(13);
+  doc.text(MWT_ONSITE_LABEL, marginX, ctx.y - 2);
   doc.setFont("helvetica", "italic");
-  doc.setFontSize(9);
-  doc.text("One form per project", pageWidth - marginX, ctx.y, { align: "right" });
-  ctx.y += 12;
+  doc.setFontSize(8.5);
+  doc.text("One form per project", pageWidth - marginX, ctx.y - 2, { align: "right" });
+  ctx.y += 6;
 
   // General information
   nfPdfSection(ctx, "General Project Information");
@@ -627,18 +690,29 @@ function nfBuildOnsitePdfBlob(job, opts) {
     columnStyles: { 0: { fontStyle: "bold", cellWidth: 125 }, 1: { cellWidth: 118 }, 2: { fontStyle: "bold", cellWidth: 125 } }
   });
 
-  // Type of project
+  // Type of project (vector check squares; a number / service time may sit beside the square)
   nfPdfSection(ctx, "Type of Project");
-  nfPdfParagraph(ctx, "Place an \"X\" or type a number next to the type of project for this report sheet", { style: "italic", size: 8.5, after: 2 });
+  const typeCells = NF_PROJECT_TYPES.map((t) => ({
+    content: nfTypeNumber(f, t.id),
+    styles: { halign: "center", minCellHeight: 20, cellPadding: { top: 3, bottom: 3, left: 24, right: 4 } },
+    _chk: nfTypeChecked(f, t.id)
+  }));
   nfPdfTable(ctx, {
     head: [NF_PROJECT_TYPES.map((t) => t.label)],
-    body: [NF_PROJECT_TYPES.map((t) => nfVal(f[t.id]))]
+    body: [typeCells],
+    didDrawCell: (d) => {
+      if (d.section !== "body") return;
+      const c = d.cell.raw;
+      if (!c || typeof c !== "object") return;
+      const size = 11;
+      nfDrawCheckBox(doc, d.cell.x + 7, d.cell.y + (d.cell.height - size) / 2, size, !!c._chk);
+    }
   });
 
   nfPdfSection(ctx, "WORK PERFORMED  -  One form per project");
 
   // 1 Measure
-  nfPdfParagraph(ctx, "Measure Service", { style: "bold", size: 11, after: 2 });
+  nfPdfHeading(ctx, "Measure Service");
   nfPdfTable(ctx, {
     head: [["Item", "Quantity"]],
     body: NF_MEASURE_ROWS.map((r) => [r.label, nfVal(f[r.id])]),
@@ -646,7 +720,7 @@ function nfBuildOnsitePdfBlob(job, opts) {
   });
 
   // 2 Blinds & shades
-  nfPdfParagraph(ctx, "Blinds & Shade Installation", { style: "bold", size: 11, after: 2 });
+  nfPdfHeading(ctx, "Blinds & Shade Installation");
   nfPdfTable(ctx, {
     head: [["Product", "Quantity", "Type of Product"]],
     body: NF_BLINDS_ROWS.map((label, i) => [label, nfVal(f["bs_" + i + "_qty"]), nfVal(f["bs_" + i + "_type"])]),
@@ -655,44 +729,30 @@ function nfBuildOnsitePdfBlob(job, opts) {
   nfPdfTable(ctx, {
     head: [["Prod. Issue Description"]],
     body: [[nfVal(f.bs_desc)]],
-    styles: { fontSize: 9, cellPadding: 4, minCellHeight: 36, valign: "top", overflow: "linebreak" }
+    styles: { fontSize: 8.8, cellPadding: 2.6, valign: "top", overflow: "linebreak", lineColor: [120, 128, 142], lineWidth: 0.5 },
+    bodyStyles: { minCellHeight: 26 }
   });
 
   // 3 Shutters
-  nfPdfParagraph(ctx, "Shutter Installation  -  Real Wood / Composite / Vinyl Shutters", { style: "bold", size: 11, after: 2 });
-  const sh = job.onsite.shutters;
-  const totals = nfComputeShutterTotals(sh);
-  const shBody = [];
-  sh.forEach((row, i) => {
-    const r = nfComputeShutterRow(row);
-    if (r.status === "empty") return;
-    shBody.push([
-      String(i + 1), nfVal(row.w), nfVal(row.h), nfVal(row.q),
-      r.status === "ok" ? nfFmt2(r.installer) : "incomplete",
-      r.status === "ok" ? String(r.designer) : "incomplete"
-    ]);
-  });
+  nfPdfHeading(ctx, "Shutter Installation  -  Real Wood / Composite / Vinyl Shutters");
+  const totals = nfComputeShutterTotals(job.onsite.shutters);
   const haveTotals = totals.okRows > 0;
-  shBody.push([
-    { content: "TOTAL", colSpan: 3, styles: { fontStyle: "bold" } },
-    { content: haveTotals ? "Units: " + totals.units : "Units: \u2014", styles: { fontStyle: "bold" } },
-    { content: haveTotals ? nfFmt2(totals.installer) : "\u2014", styles: { fontStyle: "bold" } },
-    { content: haveTotals ? String(totals.designer) : "\u2014", styles: { fontStyle: "bold" } }
-  ]);
   nfPdfTable(ctx, {
-    head: [["#", "Width (in)", "Height (in)", "Qty", "INSTALLER Sq. Ft. Installed", "DESIGNER Sq. Ft. Installed"]],
-    body: shBody,
-    columnStyles: { 0: { cellWidth: 28 }, 3: { cellWidth: 80 } }
+    head: [["Total Units", "Installer Square Foot", "Designer Square Foot"]],
+    body: [[
+      haveTotals ? String(totals.units) : "\u2014",
+      haveTotals ? nfFmt2(totals.installer) : "\u2014",
+      haveTotals ? String(totals.designer) : "\u2014"
+    ]],
+    styles: { fontSize: 9.5, cellPadding: 3, halign: "center", valign: "middle", fontStyle: "bold", lineColor: [120, 128, 142], lineWidth: 0.5 },
+    gapAfter: totals.badRows ? 2 : 6
   });
   if (totals.badRows) {
-    nfPdfParagraph(ctx, "Note: " + totals.badRows + " shutter row" + (totals.badRows === 1 ? "" : "s") + " had a missing or invalid measurement and is NOT included in the totals above.", { style: "bold", size: 8.5 });
+    nfPdfParagraph(ctx, "Note: " + totals.badRows + " shutter row" + (totals.badRows === 1 ? "" : "s") + " had a missing or invalid measurement and is NOT included in the totals above.", { style: "bold", size: 8.5, after: 4 });
   }
-  nfPdfParagraph(ctx, "Calculation instructions (examples only - not entered values):", { style: "bold", size: 8.5, after: 1 });
-  nfPdfParagraph(ctx, "INSTALLER Sq. Ft. Installed: " + NF_INSTALLER_EXAMPLE + ".  " + NF_INSTALLER_HOW, { size: 8.5, indent: 8, after: 2 });
-  nfPdfParagraph(ctx, "DESIGNER Sq. Ft. Installed: " + NF_DESIGNER_EXAMPLE + "  " + NF_DESIGNER_HOW, { size: 8.5, indent: 8, after: 8 });
 
   // 4 Drapery / cornice
-  nfPdfParagraph(ctx, "Drapery or Cornice Installation", { style: "bold", size: 11, after: 2 });
+  nfPdfHeading(ctx, "Drapery or Cornice Installation", 125);
   const NA = { content: "n/a", styles: { fillColor: [235, 235, 235], textColor: [150, 150, 150], halign: "center" } };
   const drBody = NF_DRAPERY_ROWS.map((r) => [
     r.label,
@@ -712,7 +772,7 @@ function nfBuildOnsitePdfBlob(job, opts) {
   });
 
   // 5 Motorization
-  nfPdfParagraph(ctx, "Motorization Services", { style: "bold", size: 11, after: 2 });
+  nfPdfHeading(ctx, "Motorization Services");
   nfPdfTable(ctx, {
     head: [["Item", "Quantity"]],
     body: NF_MOTOR_ROWS.map((r) => [r.label + (r.note ? " " + r.note : ""), nfVal(f["mo_" + r.id])]),
@@ -720,7 +780,7 @@ function nfBuildOnsitePdfBlob(job, opts) {
   });
 
   // 6 Additional
-  nfPdfParagraph(ctx, "Additional Services", { style: "bold", size: 11, after: 2 });
+  nfPdfHeading(ctx, "Additional Services");
   nfPdfTable(ctx, {
     head: [["Item", "Quantity"]],
     body: NF_ADDITIONAL_ROWS.map((r) => [r.label, nfVal(f["ad_" + r.id])]),
@@ -729,7 +789,8 @@ function nfBuildOnsitePdfBlob(job, opts) {
   nfPdfTable(ctx, {
     head: [["Additional Notes"]],
     body: [[nfVal(f.notes)]],
-    styles: { fontSize: 9, cellPadding: 4, minCellHeight: 48, valign: "top", overflow: "linebreak" }
+    styles: { fontSize: 8.8, cellPadding: 2.6, valign: "top", overflow: "linebreak", lineColor: [120, 128, 142], lineWidth: 0.5 },
+    bodyStyles: { minCellHeight: 34 }
   });
 
   nfPdfFooters(ctx, "MWT Installer \u2013 " + MWT_ONSITE_LABEL + " \u2013 " + (nfVal(f.homeowner) || nfVal(f.designFirm) || "Untitled"));
@@ -796,6 +857,7 @@ function nfOnsiteActionBar(job, schema) {
       try {
         await persistJob(job, { editRevision: rev });
         if (state.currentJob === job && _latestEditRevision(job.id) === rev) state.dirty = false;
+        rememberReportEmailsFromJob(job);
         toast("Form saved.", "success");
       } catch (err) { /* persistJob already showed the error */ }
     }
@@ -913,7 +975,7 @@ async function nfOnsiteSubmit(job, schema) {
       job.status = "submitted";
       job.submittedAt = nowStamp();
       job.revision = (job.revision || 0) + 1;
-      saveDesignerEmailFromJob(job);
+      rememberReportEmailsFromJob(job);
       try { await persistJob(job, { silent: true }); toast("Submitted successfully.", "success"); }
       catch (err) { toast("Submitted successfully, but this tablet could not record it locally. Please keep this form open and try Save again.", "error"); }
       render();
@@ -948,7 +1010,9 @@ const NF_APPROVAL_AFTER_NAME =
   "installation / service specified. The installer also cleaned up all areas where any window treatment installation / " +
   "service work was performed.";
 
-const NF_SIGNER_ROLES = ["", "Homeowner", "Designer", "Other"];
+const NF_SIGNER_ROLES = ["", "Homeowner", "Designer", "Site Representative", "Other"];
+const NF_WORK_TYPES = ["Measure", "Installation", "Service", "Other"];
+const NF_JOBSITE_LABEL = "Homeowner or Job Site Representative";
 
 function nfTodayIso() {
   const d = new Date();
@@ -993,6 +1057,7 @@ function nfSignoffContent(job) {
 // presented as the homeowner. The homeowner stays a separate field.
 function nfApprovalLabel(c) {
   if (c.signerRole === "Designer") return "Designer";
+  if (c.signerRole === "Site Representative") return "Site Representative";
   if (c.signerRole === "Other") return c.roleDetail || "Other";
   if (c.signerRole === "Homeowner") return "Homeowners Name";
   return "select who is signing";
@@ -1232,6 +1297,70 @@ function nfCreateSignaturePad(opts) {
 // Sign-off PDF (built ONLY from a content object + signature PNG)
 // ---------------------------------------------------------------
 
+// Draws one line of text centred in a box, shrinking the font (then wrapping
+// onto a second line) so it always stays inside the box width.
+function nfDrawFitted(doc, text, cx, top, h, maxW, maxFont, minFont) {
+  const t = String(text || "");
+  if (!t) return;
+  doc.setFont("helvetica", "bold");
+  let fs = maxFont;
+  doc.setFontSize(fs);
+  while (fs > minFont && doc.getTextWidth(t) > maxW) { fs -= 0.5; doc.setFontSize(fs); }
+  if (doc.getTextWidth(t) <= maxW) {
+    doc.text(t, cx, top + h / 2 + fs * 0.35, { align: "center" });
+    return;
+  }
+  const lines = doc.splitTextToSize(t, maxW).slice(0, 3);
+  const lh = fs * 1.2;
+  const startY = top + h / 2 - ((lines.length - 1) * lh) / 2 + fs * 0.35;
+  lines.forEach((ln, i) => doc.text(ln, cx, startY + i * lh, { align: "center" }));
+}
+
+// Approval statement with the signer's name and role underlined (word-wrapped
+// manually so each underline matches the real text width).
+function nfPdfApproval(ctx, content, approvalText) {
+  const { doc, marginX, pageWidth } = ctx;
+  const size = 10.5, lh = size * 1.35, maxW = pageWidth - marginX * 2;
+  const label = nfApprovalLabel(content);
+  const name = content.printedName || "______________________";
+  const canonical = nfApprovalText(content);
+  let segs;
+  if (!approvalText || approvalText === canonical) {
+    segs = [{ t: "I " }, { t: name, u: true }, { t: " (" }, { t: label, u: true }, { t: ") " + NF_APPROVAL_AFTER_NAME }];
+  } else {
+    segs = [{ t: approvalText }]; // stored wording of an earlier document - kept exactly
+  }
+  const words = [];
+  segs.forEach((sg) => {
+    const parts = sg.t.split(" ");
+    parts.forEach((w, i) => {
+      if (w === "" && parts.length > 1) { if (words.length) words[words.length - 1].trail = true; return; }
+      words.push({ w, u: !!sg.u, joinNext: !!sg.u && i < parts.length - 1, trail: i < parts.length - 1 });
+    });
+  });
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(size);
+  const sp = doc.getTextWidth(" ");
+  nfPdfEnsure(ctx, lh * 6);
+  let x = marginX, y = ctx.y + size;
+  words.forEach((wd, idx) => {
+    doc.setFont("helvetica", wd.u ? "bold" : "normal");
+    const ww = doc.getTextWidth(wd.w);
+    if (x > marginX && x + ww > marginX + maxW) { x = marginX; y += lh; nfPdfEnsureY(ctx, y); y = ctx._y; }
+    doc.text(wd.w, x, y);
+    if (wd.u) {
+      doc.setLineWidth(0.7);
+      doc.line(x, y + 1.6, x + ww + (wd.joinNext ? sp : 0), y + 1.6);
+    }
+    x += ww + (wd.trail ? sp : 0);
+  });
+  doc.setFont("helvetica", "normal");
+  ctx.y = y + lh * 0.7 + 6;
+}
+function nfPdfEnsureY(ctx, y) {
+  if (y > ctx.pageHeight - 50) { ctx.doc.addPage(); ctx._y = 60; } else ctx._y = y;
+}
+
 function nfBuildSignoffPdfBlob(content, signaturePng, meta) {
   meta = meta || {};
   // A FINAL document must carry a real, embeddable signature image. Nothing
@@ -1256,26 +1385,38 @@ function nfBuildSignoffPdfBlob(content, signaturePng, meta) {
 
   nfPdfTable(ctx, {
     body: [
-      ["Today's Date:", c.todayDate],
-      ["Installers Name:", c.installerName],
-      ["Design Firm:", c.designFirm],
-      ["Type of Work Performed:", c.workType],
-      ["Product Installed and/or Serviced:", c.product],
-      ["Homeowners Name:", c.homeowner],
-      ["Job-site Location:", c.jobsite]
+      [
+        "Today's Date:", { content: c.todayDate, styles: { halign: "center", valign: "middle" } },
+        "Installers Name:", { content: c.installerName, styles: { halign: "center", valign: "middle" } }
+      ],
+      [{ content: "Design Firm:" }, { content: c.designFirm, colSpan: 3 }],
+      [{ content: "Type of Work Performed:" }, { content: c.workType, colSpan: 3 }],
+      [{ content: "Product Installed and/or Serviced:" }, { content: c.product, colSpan: 3 }],
+      [{ content: "Homeowners Name:" }, { content: c.homeowner, colSpan: 3 }],
+      [{ content: NF_JOBSITE_LABEL + ":" }, { content: c.jobsite, colSpan: 3 }]
     ],
-    styles: { fontSize: 10, cellPadding: 5, overflow: "linebreak", valign: "middle" },
-    columnStyles: { 0: { fontStyle: "bold", cellWidth: 170 } }
+    styles: { fontSize: 10, cellPadding: 5, overflow: "linebreak", valign: "middle", lineColor: [120, 128, 142], lineWidth: 0.5 },
+    columnStyles: { 0: { fontStyle: "bold", cellWidth: 150 }, 1: { cellWidth: 92 }, 2: { fontStyle: "bold", cellWidth: 92 } },
+    didParseCell: (d) => {
+      // Labels in the 2nd pair of columns stay bold; row 0 holds the date / installer pair.
+      if (d.section === "body" && d.row.index === 0 && d.column.index === 3) d.cell.styles.fontStyle = "normal";
+    }
   });
 
   // Approval statement - original wording, name filled with the signer's printed name
   doc.setFont("helvetica", "normal");
   doc.setFontSize(10.5);
-  nfPdfParagraph(ctx, meta.approvalText || nfApprovalText(c), { size: 10.5, after: 10 });
+  nfPdfApproval(ctx, c, meta.approvalText);
 
-  // Signature block (image keeps its 3:1 proportions)
+  // Signature block (image keeps its 3:1 proportions). Printed name and date are
+  // measured and centred - horizontally and vertically - in the space above
+  // their own lines; they never touch the lines, the signature or each other.
   nfPdfEnsure(ctx, 150);
   const sigW = 230, sigH = sigW * NF_SIG_H / NF_SIG_W;
+  const gap = 14;
+  const usable = pageWidth - marginX * 2;
+  const dateW = 96;
+  const nameW = usable - sigW - dateW - gap * 2;
   const sigX = marginX, sigY = ctx.y + 4;
   if (signaturePng) {
     // No try/catch on purpose: if the image cannot be embedded this throws and
@@ -1283,20 +1424,20 @@ function nfBuildSignoffPdfBlob(content, signaturePng, meta) {
     doc.addImage(signaturePng, "PNG", sigX, sigY, sigW, sigH, undefined, "FAST");
   }
   const lineY = sigY + sigH + 4;
+  const nameX = sigX + sigW + gap, dateX = nameX + nameW + gap;
   doc.setDrawColor(0);
-  doc.setLineWidth(0.8);
+  doc.setLineWidth(0.9);
   doc.line(sigX, lineY, sigX + sigW, lineY);
-  doc.line(sigX + sigW + 18, lineY, sigX + sigW + 18 + 170, lineY);
-  doc.line(sigX + sigW + 18 + 170 + 18, lineY, pageWidth - marginX, lineY);
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(10);
-  doc.text(c.printedName || "", sigX + sigW + 18 + 4, lineY - 4);
-  doc.text(c.signatureDate || "", sigX + sigW + 18 + 170 + 18 + 4, lineY - 4);
+  doc.line(nameX, lineY, nameX + nameW, lineY);
+  doc.line(dateX, lineY, dateX + dateW, lineY);
+  doc.setTextColor(0, 0, 0);
+  nfDrawFitted(doc, c.printedName, nameX + nameW / 2, sigY, sigH, nameW - 8, 11, 7);
+  nfDrawFitted(doc, c.signatureDate, dateX + dateW / 2, sigY, sigH, dateW - 8, 11, 8);
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9);
   doc.text("Customer Signature", sigX + sigW / 2, lineY + 11, { align: "center" });
-  doc.text("Customer Printed Name", sigX + sigW + 18 + 85, lineY + 11, { align: "center" });
-  doc.text("Today's Date", sigX + sigW + 18 + 170 + 18 + (pageWidth - marginX - (sigX + sigW + 18 + 170 + 18)) / 2, lineY + 11, { align: "center" });
+  doc.text("Customer Printed Name", nameX + nameW / 2, lineY + 11, { align: "center" });
+  doc.text("Today's Date", dateX + dateW / 2, lineY + 11, { align: "center" });
   ctx.y = lineY + 20;
   nfPdfParagraph(ctx, "Signed by: " + (c.printedName || "\u2014") + (nfSignerLabel(c) ? "  (" + nfSignerLabel(c) + ")" : ""), { size: 9.5, style: "bold", after: 10 });
 
@@ -1318,6 +1459,7 @@ function nfBuildSignoffPdfBlob(content, signaturePng, meta) {
 
 function nfRenderSignoffForm(job, schema, opts) {
   nfEnsureSignoff(job);
+  reportEmailsBaseline(job);
   if (nfIsLockedSignoff(job)) return nfRenderSignoffLocked(job, schema);
 
   if (opts && opts.isNew && !job.fields.todayDate) job.fields.todayDate = nfTodayIso();
@@ -1373,10 +1515,18 @@ function nfRenderSignoffForm(job, schema, opts) {
   g1.appendChild(nfLabeled("Today's Date", el("input", { type: "date", value: job.fields.todayDate || "", oninput: (e) => { job.fields.todayDate = e.target.value; touched(); } })));
   g1.appendChild(textField("installerName", "Installers Name"));
   g1.appendChild(textField("designFirm", "Design Firm"));
-  g1.appendChild(textField("workType", "Type of Work Performed"));
+  {
+    const cur = String(job.fields.workType || "");
+    const workSel = el("select", { "aria-label": "Type of Work Performed", onchange: (e) => { job.fields.workType = e.target.value; touched(); } });
+    workSel.appendChild(el("option", { value: "" }, "\u2014 select \u2014"));
+    const opts = NF_WORK_TYPES.slice();
+    if (cur && opts.indexOf(cur) < 0) opts.push(cur); // an older free-text value stays selectable and is never converted
+    opts.forEach((o) => workSel.appendChild(el("option", { value: o, selected: cur === o ? "selected" : null }, o)));
+    g1.appendChild(nfLabeled("Type of Work Performed", workSel));
+  }
   g1.appendChild(areaField("product", "Product Installed and/or Serviced", 3));
   g1.appendChild(textField("homeowner", "Homeowners Name"));
-  g1.appendChild(textField("jobsite", "Job-site Location", "full"));
+  g1.appendChild(textField("jobsite", NF_JOBSITE_LABEL, "full"));
   body.appendChild(g1);
 
   body.appendChild(nfSection("Customer Approval"));
@@ -1427,7 +1577,7 @@ function nfRenderSignoffForm(job, schema, opts) {
   body.appendChild(sigBtns);
   refreshSigStatus();
 
-  body.appendChild(nfSection("Email Delivery"));
+  body.appendChild(nfSection("Send This Report To"));
   body.appendChild(el("div", { class: "help-text", style: "margin:-6px 0 10px;" },
     "Not part of the signed document. The signed PDF is always sent to Matthew Kandl; add the designer and/or other recipients if they should receive a copy."));
   body.appendChild(nfSignoffEmailGrid(job));
@@ -1442,7 +1592,7 @@ function nfSignoffEmailGrid(job) {
   const emailBlock = fieldBlock({ id: "designerEmail", label: "Designer Email", type: "email" }, job.fields.designerEmail || "", (v) => { job.fields.designerEmail = v; scheduleAutosave(); });
   emailGrid.appendChild(emailBlock);
   attachDesignerEmailAutocomplete(emailBlock, emailBlock.querySelector("input"), "designerEmail", job, null, true);
-  attachAdditionalEmails(emailBlock, job);
+  attachAdditionalEmails(emailBlock, job, { memory: true });
   return emailGrid;
 }
 
@@ -1453,7 +1603,7 @@ function nfSignoffMissing(job) {
   if (!c.workType) miss.push("Type of Work Performed");
   if (!c.product) miss.push("Product Installed and/or Serviced");
   if (!c.homeowner) miss.push("Homeowners Name");
-  if (!c.jobsite) miss.push("Job-site Location");
+  if (!c.jobsite) miss.push(NF_JOBSITE_LABEL);
   if (!c.printedName) miss.push("Customer Printed Name");
   if (!c.signerRole) miss.push("Signing as");
   if (c.signerRole === "Other" && !c.roleDetail) miss.push("Who is signing (Other)");
@@ -1471,6 +1621,7 @@ function nfSignoffDraftActionBar(job, schema, pad) {
       try {
         await persistJob(job, { editRevision: rev });
         if (state.currentJob === job && _latestEditRevision(job.id) === rev) state.dirty = false;
+        rememberReportEmailsFromJob(job);
         toast("Draft saved.", "success");
       } catch (err) { /* already surfaced */ }
     }
@@ -1624,6 +1775,7 @@ async function nfEnsureSignoffPdf(job, opts) {
 }
 
 function nfRenderSignoffLocked(job, schema) {
+  reportEmailsBaseline(job);
   const so = job.signoff;
   const c = so.snapshot.content;
   const wrap = el("div", { class: "nf-form" });
@@ -1660,7 +1812,7 @@ function nfRenderSignoffLocked(job, schema) {
   const box = el("div", { class: "nf-ro-box" }, [
     row("Today's Date", c.todayDate), row("Installers Name", c.installerName), row("Design Firm", c.designFirm),
     row("Type of Work Performed", c.workType), row("Product Installed and/or Serviced", c.product),
-    row("Homeowners Name", c.homeowner), row("Job-site Location", c.jobsite)
+    row("Homeowners Name", c.homeowner), row(NF_JOBSITE_LABEL, c.jobsite)
   ]);
   body.appendChild(box);
 
@@ -1674,7 +1826,7 @@ function nfRenderSignoffLocked(job, schema) {
     row("Additional Comments / Notes", c.comments)
   ]));
 
-  body.appendChild(nfSection("Email Delivery"));
+  body.appendChild(nfSection("Send This Report To"));
   body.appendChild(el("div", { class: "help-text", style: "margin:-6px 0 10px;" },
     "These can be changed to resend the SAME signed PDF. They are not part of the signed document. Matthew Kandl always receives it."));
   body.appendChild(nfSignoffEmailGrid(job));
@@ -1784,7 +1936,7 @@ async function nfSignoffSend(job) {
       job.status = "submitted";
       job.submittedAt = job.submittedAt || nowStamp();
       job.delivery = Object.assign({}, job.delivery, { pendingResendId: null, lastSentAt: nowStamp() });
-      saveDesignerEmailFromJob(job);
+      rememberReportEmailsFromJob(job);
       try { await persistJob(job, { silent: true }); toast(isResend ? "Resent successfully." : "Submitted successfully.", "success"); }
       catch (err) { toast("The server confirmed it, but this tablet could not record that locally. The signed document itself is unchanged.", "error"); }
       render();
