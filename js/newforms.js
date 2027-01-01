@@ -433,7 +433,7 @@ function nfRenderOnsiteForm(job, schema) {
   // --- Email delivery (same components as the measurement forms)
   body.appendChild(nfSection("Send This Report To"));
   body.appendChild(el("div", { class: "help-text", style: "margin:-6px 0 10px;" },
-    "This report is always sent to Matthew Kandl. Add the designer's email and/or other recipients if they should receive a copy."));
+    "Add the designer's email and/or other recipients if they should receive a copy."));
   const emailGrid = el("div", { class: "field-grid" });
   const emailBlock = fieldBlock({ id: "designerEmail", label: "Designer Email", type: "email" }, job.fields.designerEmail || "", (v) => { job.fields.designerEmail = v; scheduleAutosave(); });
   emailGrid.appendChild(emailBlock);
@@ -825,7 +825,7 @@ function nfNeedDesignerConfirm(job, go) {
   if (getDesignerEmail(job)) { go(); return; }
   openModal({
     title: "Designer email is missing.",
-    body: "Submit without sending a copy to the designer? Matthew and any additional recipients will still receive it.",
+    body: "Submit without sending a copy to the designer? Any additional recipients will still receive a copy.",
     confirmLabel: "Submit Without Designer Email",
     confirmClass: "btn-primary",
     cancelLabel: "Go Back",
@@ -909,7 +909,7 @@ function nfOnsiteConfirmSubmit(job, schema) {
   }
   openModal({
     title: "Submit this form?",
-    body: "You're about to generate the PDF and send it to Matthew Kandl" + (getDesignerEmail(job) ? ", the designer" : "") + " and any additional recipients you added.",
+    body: "You're about to generate the PDF and send it to MWT" + (getDesignerEmail(job) ? ", the designer" : "") + " and any additional recipients you added.",
     confirmLabel: "Submit & Send",
     confirmClass: "btn-primary",
     onConfirm: () => { setTimeout(proceed, 0); }
@@ -1579,7 +1579,7 @@ function nfRenderSignoffForm(job, schema, opts) {
 
   body.appendChild(nfSection("Send This Report To"));
   body.appendChild(el("div", { class: "help-text", style: "margin:-6px 0 10px;" },
-    "Not part of the signed document. The signed PDF is always sent to Matthew Kandl; add the designer and/or other recipients if they should receive a copy."));
+    "Not part of the signed document. Add the designer and/or other recipients if they should receive a copy."));
   body.appendChild(nfSignoffEmailGrid(job));
 
   body.appendChild(nfSignoffDraftActionBar(job, schema, pad));
@@ -1828,7 +1828,7 @@ function nfRenderSignoffLocked(job, schema) {
 
   body.appendChild(nfSection("Send This Report To"));
   body.appendChild(el("div", { class: "help-text", style: "margin:-6px 0 10px;" },
-    "These can be changed to resend the SAME signed PDF. They are not part of the signed document. Matthew Kandl always receives it."));
+    "These can be changed to resend the SAME signed PDF. They are not part of the signed document."));
   body.appendChild(nfSignoffEmailGrid(job));
 
   const bar = el("div", { class: "action-bar" });
@@ -1864,7 +1864,7 @@ function nfSignoffConfirmSend(job) {
   if (job.status === "submitted") {
     openModal({
       title: "Resend this signed sign-off?",
-      body: "The original signed PDF will be emailed again to Matthew Kandl, the designer and any additional recipients shown. The signed content is not changed.",
+      body: "The original signed PDF will be emailed again to MWT, the designer and any additional recipients shown. The signed content is not changed.",
       confirmLabel: "Resend Same PDF",
       confirmClass: "btn-primary",
       onConfirm: () => { setTimeout(go, 0); }
@@ -1873,7 +1873,7 @@ function nfSignoffConfirmSend(job) {
   }
   openModal({
     title: "Submit this signed sign-off?",
-    body: "The finalized PDF will be archived on the server and emailed to Matthew Kandl" + (getDesignerEmail(job) ? ", the designer" : "") + " and any additional recipients.",
+    body: "The finalized PDF will be archived on the server and emailed to MWT" + (getDesignerEmail(job) ? ", the designer" : "") + " and any additional recipients.",
     confirmLabel: "Submit & Send",
     confirmClass: "btn-primary",
     onConfirm: () => { setTimeout(go, 0); }
