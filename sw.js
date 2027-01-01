@@ -11,7 +11,7 @@
    the update instead of a stale cached copy.
    ============================================================ */
 
-const CACHE_NAME = "mwt-installer-shell-v46.1";
+const CACHE_NAME = "mwt-installer-shell-v46.3";
 
 const CORE_ASSETS = [
   "./",
