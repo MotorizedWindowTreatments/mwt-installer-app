@@ -368,8 +368,13 @@ async function buildJobPdfBlob(job, schema, opts) {
       head,
       body: bodyRows,
       margin: { left: marginX, right: marginX },
-      styles: { fontSize: 7.5, cellPadding: 3, overflow: "linebreak" },
+      styles: { fontSize: 7.5, cellPadding: 3, overflow: "linebreak", lineColor: [120, 128, 142], lineWidth: 0.4 },
       headStyles: { fillColor: [192, 57, 43], textColor: 255, fontSize: 7.5 },
+      // v46: the Qty column (Blinds and Shades Measurements) is centred in its cells.
+      columnStyles: (() => {
+        const qi = cols.findIndex((c) => c.id === "qty");
+        return qi >= 0 ? { [qi + 1]: { halign: "center", valign: "middle" } } : {};
+      })(),
       theme: "grid",
       didDrawPage: () => {}
     });
