@@ -96,14 +96,14 @@ function makeBlankRow(columns) {
   return row;
 }
 
-// v46: Recent Jobs folders - exact names, in this order, keyed by the existing
-// form identifiers. Jobs of any other type (e.g. Service / Retrofit / Cut-Down
-// Request, or unknown types) are not in a folder and stay in the general list.
+// Recent Jobs: group by the stored form type, not the individual request
+// checkboxes. Jobs of unknown types remain accessible in the general list.
 const MWT_RECENT_FOLDERS = [
   { id: "blinds-shades", label: "Blinds and Shades Measurements" },
   { id: "drapery", label: "Drapery Measurements" },
   { id: "onsite-description", label: "On-Site Project Descriptions" },
-  { id: "signoff", label: "Job Sign-Offs" }
+  { id: "signoff", label: "Job Sign-Offs" },
+  { id: "service-request", label: "Service / Retrofit / Cut-Down Requests" }
 ];
 
 // v46: the two measurement forms were renamed. Submissions stored on the
@@ -962,7 +962,7 @@ async function renderDashboard() {
     ])
   );
 
-  // v46: four automatic folders. Purely a view over the existing jobs list
+  // Automatic folders are purely a view over the existing jobs list
   // (classified by the stored formType) - nothing is moved or rewritten.
   const folder = MWT_RECENT_FOLDERS.find((f) => f.id === state.recentFolder);
   if (folder) {
